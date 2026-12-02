@@ -1472,7 +1472,7 @@ const PDF_THEMES={
   forest:["Forest","#286048","#edf4ee"],mono:["Black & white","#111111","#f1f1f1"]
 };
 const compareLabels=(a,b)=>a.localeCompare(b,"en",{sensitivity:"base"});
-const defaultExportSettings=()=>({orientation:"portrait",columns:"2",paper:"A4",size:"11",theme:"warm",sort:"newest",group:true,images:true,answers:true,solutions:true});
+const defaultExportSettings=()=>({orientation:"portrait",columns:"2",paper:"A4",size:"11",theme:"warm",sort:"newest",images:true,answers:true,solutions:true});
 function exportChoices(state){
   if(state.step===1)return [...state.bank].sort(([a],[b])=>compareLabels(a,b)).map(([subject,topics])=>({
     key:subject,label:subject,count:[...topics.values()].reduce((n,questions)=>n+questions.length,0)
@@ -1495,7 +1495,6 @@ function exportSettingsMarkup(settings){
     ${select("theme","Colour theme",Object.entries(PDF_THEMES).map(([key,[name]])=>[key,name]))}
     ${select("sort","Question order",[["newest","Newest year first"],["oldest","Oldest year first"],["title","Question text A–Z"]])}
   </div><div class="pdf-export-toggles">
-    ${toggle("group","Group by subject and subtopic")}
     ${toggle("images","Include images")}
     ${toggle("answers","Include answer keys")}
     ${toggle("solutions","Include explanations and sources")}
@@ -1529,7 +1528,7 @@ function updatePdfExportCount(dialog,state){
   dialog.querySelector("[data-pdf-count]").textContent=`${count} ${noun}${count===1?"":"s"} selected`;
   dialog.querySelector('[data-pdf-act="next"]').disabled=!count;
 }
-function buildExamPdf(questions,settings,title,baseUrl){
+function buildExamPdf(questions,settings,baseUrl){
   const rows=[...questions].sort((a,b)=>{
     const yearA=Number(a.year)||0,yearB=Number(b.year)||0;
     return (settings.sort==="title"?compareLabels(a.text,b.text):settings.sort==="oldest"?yearA-yearB:yearB-yearA)||a.no-b.no;
@@ -1547,8 +1546,14 @@ function buildExamPdf(questions,settings,title,baseUrl){
       ${settings.answers?`<p class="pdf-answer"><strong>Answer:</strong> ${esc(acceptedAnswers(q).join(" or "))}</p>`:""}
       ${explanation?`<div class="pdf-solution"><h5>Explanation</h5>${fmtSol(q.exp||"",settings.images)}${settings.images?figs(normImgs(q.simg)):""}${q.sum?`<p><strong>Quick note:</strong> ${esc(q.sum)}</p>`:""}${sources}</div>`:""}</article>`;
   };
-  const content=settings.group?[...groupBySubject(rows)].sort(([a],[b])=>compareLabels(a,b)).map(([subject,topics])=>
-    `<h2>${esc(subject)}</h2>${[...topics].sort(([a],[b])=>compareLabels(a,b)).map(([topic,items])=>`<h3>${esc(topic)}</h3>${items.map(renderQuestion).join("")}`).join("")}`).join(""):rows.map(renderQuestion).join("");
+  const title=[...new Set(rows.map(q=>q.subject))].sort(compareLabels).join(" · ");
+  const topics=new Map();
+  for(const question of rows){
+    if(!topics.has(question.topic))topics.set(question.topic,[]);
+    topics.get(question.topic).push(question);
+  }
+  const content=[...topics].sort(([a],[b])=>compareLabels(a,b)).map(([topic,items])=>
+    `<h2>${esc(topic)}</h2>${items.map(renderQuestion).join("")}`).join("");
   const stamp=new Date().toLocaleDateString("en-IN",{day:"numeric",month:"long",year:"numeric",timeZone:"Asia/Kolkata"});
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(title)}</title>${baseUrl?`<base href="${esc(baseUrl)}">`:""}
     <style>
@@ -1566,7 +1571,6 @@ function buildExamPdf(questions,settings,title,baseUrl){
     .pdf-flow{columns:${settings.columns};column-gap:8mm;column-rule:1px solid var(--line)}
     h2,h3,h4,h5{break-after:avoid;page-break-after:avoid}
     h2{font:700 14pt/1.3 Georgia,serif;background:var(--soft);color:var(--accent);border-left:3px solid var(--accent);padding:2mm 3mm;margin:0 0 3mm}
-    h3{font-size:11.5pt;color:var(--accent);margin:3mm 0 2mm;border-bottom:1px solid var(--line);padding-bottom:1mm}
     h4{font:700 11.5pt/1.35 Georgia,serif;margin:0 0 1.5mm}h4 small{font:400 9pt Arial,sans-serif;color:#555}
     h5{font-size:1em;color:var(--accent);margin:2.5mm 0 1mm}
     .pdf-question{margin:0 0 4mm;padding:0 0 3mm;border-bottom:1px solid var(--line)}
@@ -1629,7 +1633,7 @@ function openPdfExport(){
     }
     if(action==="next"){
       if(state.step===3){
-        const html=buildExamPdf(selectedExportQuestions(state),state.settings,spaceName()+" Question Bank",location.href);
+        const html=buildExamPdf(selectedExportQuestions(state),state.settings,location.href);
         const pdfUrl=URL.createObjectURL(new Blob([html],{type:"text/html;charset=utf-8"}));
         const preview=window.open(pdfUrl,"_blank");
         if(!preview){

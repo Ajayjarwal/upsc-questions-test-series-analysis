@@ -403,10 +403,22 @@ test('PDF export is confined to exam sections and applies selected topics and pr
     const choices=exportChoices(state);
     const html=buildExamPdf(selectedExportQuestions(state),{
       ...defaultExportSettings(),orientation:'landscape',paper:'Letter',columns:'1',size:'12',theme:'navy',images:false,answers:false
-    },'CSE Question Bank');
+    });
     return choices.map(row=>row.label).join(',')==='Banking,Botany,Zoology'
       && html.includes('size:Letter landscape') && html.includes('.pdf-flow{columns:1') && html.includes('font:12pt')
-      && html.includes('<h3>Botany</h3>') && html.includes('Also include this') && html.includes('Source A') && html.includes('Details')
+      && html.includes('<h1>Economy · Science</h1>') && html.includes('<h2>Botany</h2>') && !html.includes('<h2>Science</h2>') && html.includes('Also include this') && html.includes('Source A') && html.includes('Details')
       && !html.includes('Exclude this') && !html.includes('<img') && !html.includes('<strong>Answer:</strong>');
   })()`),true);
+});
+
+test('PDF title uses the subject and DPSP questions appear before Fundamental Rights', () => {
+  const run=app();
+  const html=run(`buildExamPdf([
+    {...question,subject:'Polity',topic:'Fundamental Rights',text:'Rights prompt',year:'2024'},
+    {...question,subject:'Polity',topic:'DPSP',text:'DPSP prompt',year:'2021'}
+  ],defaultExportSettings())`);
+  assert.match(html, /<title>Polity<\/title>/);
+  assert.match(html, /<h1>Polity<\/h1>/);
+  assert.match(html, /<h2>DPSP<\/h2>[\s\S]*DPSP prompt[\s\S]*<h2>Fundamental Rights<\/h2>[\s\S]*Rights prompt/);
+  assert.doesNotMatch(html, /<h2>Polity<\/h2>|Question Bank/);
 });
