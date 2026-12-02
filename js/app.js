@@ -569,7 +569,7 @@ function getP(uid){const p=S.prog[uid]||(S.prog[uid]={a:0,c:0,w:0,sk:0,l:"",m:0,
 let saveSet=new Set(),saveTimer=0;
 const PROGRESS_PREFIX=LOCAL_PREVIEW?"solo-progress-preview-v2:":"solo-progress-v2:";
 let progressStamp=0;
-const PROGRESS={store:null,owner:"",generation:0,ops:new Map(),conflicts:new Map(),observed:{},base:{},chain:Promise.resolve(),error:"",cacheError:false,retry:0};
+const PROGRESS={store:null,owner:"",generation:0,ops:new Map(),conflicts:new Map(),observed:{},base:{},chain:Promise.resolve(),error:"",cacheError:false,unreadable:0,retry:0};
 const QUIZ_PREFIX=LOCAL_PREVIEW?"solo-quiz-preview-v2:":"solo-quiz-v2:";
 const QUIZ_DRAFTS={rows:[],error:false,dirty:true};
 const QUIZ_TAB=typeof crypto!=='undefined'&&crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).slice(2);
@@ -652,12 +652,32 @@ function mergeProgress(current,before,after,replace=false){
 function progressOperationKey(owner,id){return PROGRESS_PREFIX+encodeURIComponent(owner)+":"+id;}
 function readProgressOperations(owner){
   const out=[],prefix=PROGRESS_PREFIX+encodeURIComponent(owner)+":";
-  try{for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(!key?.startsWith(prefix))continue;const op=JSON.parse(localStorage.getItem(key));if(op?.id&&op.owner===owner&&Array.isArray(op.changes)&&op.changes.length&&typeof op.pid==='string')out.push(op);}}catch(error){PROGRESS.cacheError=true;}
+  try{
+    for(let i=0;i<localStorage.length;i++){
+      const key=localStorage.key(i);
+      if(!key?.startsWith(prefix))continue;
+      const raw=localStorage.getItem(key);
+      if(raw===null)continue;
+      try{
+        const op=JSON.parse(raw);
+        const validChange=c=>plainObject(c)&&typeof c.no==="string"&&/^[1-9][0-9]*$/.test(c.no)
+          &&(c.before===null||plainObject(c.before))&&(c.after===null||plainObject(c.after))
+          &&(c.after===null||plainObject(c.identity));
+        if(typeof op?.id!=="string"||!op.id||key!==progressOperationKey(owner,op.id)||op.owner!==owner
+          ||typeof op.pid!=="string"||!op.pid||!safeKey(op.pid)||!Number.isFinite(op.created)
+          ||!Array.isArray(op.changes)||!op.changes.length||!op.changes.every(validChange)){
+          PROGRESS.unreadable++;
+          continue;
+        }
+        out.push(op);
+      }catch(error){PROGRESS.unreadable++;}
+    }
+  }catch(error){PROGRESS.cacheError=true;}
   return out.sort((a,b)=>a.created-b.created||a.id.localeCompare(b.id));
 }
 function cacheProgressOperation(op){try{localStorage.setItem(progressOperationKey(op.owner,op.id),JSON.stringify(op));return true;}catch(error){PROGRESS.cacheError=true;return false;}}
 function forgetProgressOperation(id){PROGRESS.ops.delete(id);try{localStorage.removeItem(progressOperationKey(PROGRESS.owner,id));}catch(error){PROGRESS.cacheError=true;}}
-function resetProgressSession(){PROGRESS.generation++;clearTimeout(PROGRESS.retry);PROGRESS.store=null;PROGRESS.owner="";PROGRESS.ops=new Map();PROGRESS.conflicts=new Map();PROGRESS.observed={};PROGRESS.base={};PROGRESS.chain=Promise.resolve();PROGRESS.error="";PROGRESS.cacheError=false;}
+function resetProgressSession(){PROGRESS.generation++;clearTimeout(PROGRESS.retry);PROGRESS.store=null;PROGRESS.owner="";PROGRESS.ops=new Map();PROGRESS.conflicts=new Map();PROGRESS.observed={};PROGRESS.base={};PROGRESS.chain=Promise.resolve();PROGRESS.error="";PROGRESS.cacheError=false;PROGRESS.unreadable=0;}
 function questionIdentity(q){return {text:q.text,options:q.options,answer:q.answer,qimg:q.qimg||[]};}
 function captureProgress(pid,replace=false,operationId=""){
   const h=PROGRESS;if(h.store!==S.store||!h.owner)return;
@@ -739,6 +759,7 @@ function syncStatusText(){
   if(typeof navigator!=="undefined"&&navigator.onLine===false)return PROGRESS.ops.size?"Offline · answers saved on this browser":"Offline";
   if(PROGRESS.error||TEST_HISTORY.state==='error'||quoteSync.state==='error')return "Waiting to sync";
   if(PROGRESS.ops.size||saveSet.size||TEST_HISTORY.state==='saving'||quoteSync.state==='saving')return "Saving…";
+  if(PROGRESS.unreadable)return "Unreadable saves kept on this browser";
   if(PROGRESS.conflicts.size)return PROGRESS.conflicts.size+' saved change'+(PROGRESS.conflicts.size===1?' needs':'s need')+' review';
   return S.ready&&S.store?"Saved":"Opening your bank…";
 }
@@ -953,39 +974,9 @@ function fmtSol(text,includeImages=true){
 }
 function solution(q){
   const keyNote=answerKeyNote(q);
-  const canAttach=S.space==="ca"&&!DASH.open&&q.packId&&packSpace(q.packId)==="ca";
-  if(!q.exp&&!q.sum&&!(q.simg||[]).length&&!canAttach)return keyNote;
+  if(!q.exp&&!q.sum&&!(q.simg||[]).length)return keyNote;
   const links=q.src.map(u=>/^https?:\/\/\S+/.test(u)?`<a href="${esc(u.split(/\s+/)[0])}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>`:`<span class="muted">${esc(u)}</span>`).join("");
-  const attachment=canAttach?`<div class="row"><button type="button" class="btn sm" data-act="solution-image">Add image to solution</button><input type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif" data-solution-image="${esc(q.uid)}"></div>`:"";
-  return `${keyNote}<div class="sol"><span class="label">Solution</span>${fmtSol(q.exp)}<div data-solution-figures${q.simg?.length?"":" hidden"}>${figs(q.simg)}</div>${q.sum?`<div class="quick"><b>Quick note:</b> ${esc(q.sum)}</div>`:""}${q.src.length?`<details class="src"><summary>Sources</summary><div>${links}</div></details>`:""}${attachment}</div>`;
-}
-async function attachSolutionImage(uid,file){
-  const context=bankContext(),question=S.byUid.get(uid);
-  if(!context.store||S.space!=="ca"||DASH.open||!question||packSpace(question.packId)!=="ca")return;
-  if(!/^image\/(png|jpeg|webp|gif)$/.test(file.type))throw Error("Choose a PNG, JPEG, WebP or GIF image.");
-  if(!file.size||file.size>512*1024)throw Error("Choose an image up to 512 KB.");
-  const src=await new Promise((resolve,reject)=>{
-    const reader=new FileReader();
-    reader.onload=()=>resolve(String(reader.result));
-    reader.onerror=()=>reject(Error("Could not read this image."));
-    reader.readAsDataURL(file);
-  });
-  assertBank(context);
-  if(!imgSafe(src))throw Error("Could not read this image.");
-  return enqueue(async()=>{
-    const pack=S.packs.find(item=>item.id===question.packId);
-    const current=pack?.questions.find(item=>item.no===question.no);
-    if(!current||!sameQuestion(current,question))throw Error("The question changed. Open the updated solution and try again.");
-    const images=normImgs(current.simg);
-    if(images.some(image=>image.src===src))return images;
-    images.push({src,cap:""});
-    const updated={...pack,questions:pack.questions.map(item=>item===current?{...item,simg:images}:item)};
-    await context.store.savePack(updated,pack.chunks||1);
-    assertBank(context);
-    S.packs=S.packs.map(item=>item===pack?updated:item);
-    rebuild();
-    return images;
-  });
+  return `${keyNote}<div class="sol"><span class="label">Solution</span>${fmtSol(q.exp)}${figs(q.simg)}${q.sum?`<div class="quick"><b>Quick note:</b> ${esc(q.sum)}</div>`:""}${q.src.length?`<details class="src"><summary>Sources</summary><div>${links}</div></details>`:""}</div>`;
 }
 const bmBtn=uid=>{const on=!!(S.prog[uid]&&S.prog[uid].b);return `<button class="bm" data-act="bm" data-v="${esc(uid)}" aria-pressed="${on}">${ic("mark")}${on?"Bookmarked":"Bookmark"}</button>`;};
 
@@ -2273,23 +2264,43 @@ async function restoreBackup(){
   const context=bankContext(),token={};S.restoring=token;
   try{
   await flush();assertBank(context);
-  for(const p of b.packs){
-    const old=S.packs.find(x=>x.id===p.id),oldChunks=old?old.chunks:0;
-    const pack={...p,chunks:oldChunks};
-    await enqueue(()=>S.store.savePack(pack,oldChunks));
-    assertBank(context);
-    S.packs=S.packs.filter(x=>x.id!==p.id).concat(pack);
-    rebuild();
-    const items=b.progress[p.id]||{};
-    // A restored set gets exactly the backup's progress, including an empty record.
-    for(const uid of Object.keys(S.prog))if(uid.slice(0,uid.lastIndexOf(":"))===p.id)delete S.prog[uid];
-    for(const q of pack.questions)if(Object.hasOwn(items,q.no))S.prog[p.id+":"+q.no]=items[q.no];
-    queueSave(p.id,true);
+  if(!b.bankRestored){
+    for(const p of b.packs){
+      const old=S.packs.find(x=>x.id===p.id),oldChunks=old?old.chunks:0;
+      const pack={...p,chunks:oldChunks};
+      await enqueue(()=>S.store.savePack(pack,oldChunks));
+      assertBank(context);
+      S.packs=S.packs.filter(x=>x.id!==p.id).concat(pack);
+      rebuild();
+      const items=b.progress[p.id]||{};
+      // A restored set gets exactly the backup's progress, including an empty record.
+      for(const uid of Object.keys(S.prog))if(uid.slice(0,uid.lastIndexOf(":"))===p.id)delete S.prog[uid];
+      for(const q of pack.questions)if(Object.hasOwn(items,q.no))S.prog[p.id+":"+q.no]=items[q.no];
+      queueSave(p.id,true);
+    }
+    await flush();assertBank(context);
+    b.bankRestored=true;
   }
-  await flush();assertBank(context);
-  for(const record of b.testHistory||[])recordTestResult(record);
+  const history=b.testHistory||[];
+  for(const record of history){
+    const pending=TEST_HISTORY.pending.has(record.id);
+    recordTestResult(record);
+    if(pending){
+      const saved=readTestHistory().find(row=>row.id===record.id);
+      if(saved)queueTestSave(saved);
+    }
+  }
   await TEST_HISTORY.chain;
   assertBank(context);
+  const historyIncomplete=history.length&&(TEST_HISTORY.remote
+    ?history.some(record=>TEST_HISTORY.pending.has(record.id))
+    :!cacheTestHistory());
+  if(historyIncomplete){
+    const message="Question sets and progress were restored. Test history could not be saved. Retry restore to finish.";
+    if(S.bk.parsed===b){S.bk.error=message;render();}
+    toast(message);
+    return;
+  }
   if(b.quotes){await persistQuoteCollection(b.quotes);assertBank(context);}
   if(b.mapping)MappingStorage.restore(b.mapping);
   for(const row of b.answerRecovery||[]){const op={...row,id:progressId(),owner:PROGRESS.owner,created:Date.now()};holdProgressOperation(op,row.blockedReason);}
@@ -2308,7 +2319,7 @@ function backupCard(){
   <div class="field" style="gap:8px"><span class="label">For analysis</span><p class="muted" style="font-size:14px">A small progress-only file (no question text) that you can paste or attach in a chat to get a review of your patterns.</p><div class="row">${CONFIG.requireLogin?`<button class="btn pri" data-act="andl" ${S.packs.length?"":"disabled"}>Download analysis file</button>`:""}<button class="btn${CONFIG.requireLogin?"":" pri"}" data-act="ancopy" ${S.packs.length?"":"disabled"}>Copy for analysis</button></div></div>
   <div class="field"><label class="label" for="bkfile">Restore from a backup file</label><input type="file" id="bkfile" accept=".json,application/json,.txt"></div>
   ${S.bk.error?`<p class="note bad">${esc(S.bk.error)}</p>`:""}
-  ${b?`<div class="field"><p>${b.packs.length} set${b.packs.length===1?"":"s"} \u00b7 ${n} questions \u00b7 progress on ${pn} questions${b.exported?` \u00b7 saved ${esc(String(b.exported).slice(0,10))}`:""}</p><p class="hint">Sets with the same id are replaced along with their progress. Included quotes replace your collection; mapping entries are merged. Backups without quotes or mapping leave those untouched.</p><div class="row"><button class="btn pri" data-act="bkrestore">Restore</button></div></div>`:""}</section>`;
+  ${b?`<div class="field"><p>${b.packs.length} set${b.packs.length===1?"":"s"} \u00b7 ${n} questions \u00b7 progress on ${pn} questions${b.exported?` \u00b7 saved ${esc(String(b.exported).slice(0,10))}`:""}</p><p class="hint">Sets with the same id are replaced along with their progress. Included quotes replace your collection; mapping entries are merged. Backups without quotes or mapping leave those untouched.</p><div class="row"><button class="btn pri" data-act="bkrestore">${b.bankRestored?"Retry restore":"Restore"}</button></div></div>`:""}</section>`;
 }
 
 /* ---------- actions ---------- */
@@ -2475,7 +2486,6 @@ document.addEventListener("click",async e=>{
   try{
   switch(a){
     case "pdf-export":openPdfExport();break;
-    case "solution-image":el.nextElementSibling.click();break;
     case "progress-review":DASH.open=false;S.tab='import';render();document.querySelector('.progress-recovery')?.setAttribute('open','');break;
     case "progress-export":saveFile('solo-answer-recovery.json',JSON.stringify({schema:'solo-answer-recovery/1',exported:new Date().toISOString(),changes:[...PROGRESS.conflicts.values()]},null,2));break;
     case "progress-discard":{const op=PROGRESS.conflicts.get(v);if(op){if(!window.confirm('Remove this saved change from this browser? Export the recovery file first if you want to keep it.'))break;localStorage.removeItem(progressOperationKey(op.owner,op.id));PROGRESS.conflicts.delete(v);render();}break;}
@@ -2607,27 +2617,7 @@ document.addEventListener("click",async e=>{
   }catch(err){toast("Action could not finish: "+((err&&err.message)||"unknown error")+". Please try again.");}
 });
 document.addEventListener("input",e=>{if(!e.target)return;if(e.target.id==="reasoning"){const Q=S.quiz;if(Q&&!Q.done&&(Q.mode==="exam"||!Q.res[Q.uids[Q.i]]||Q.res[Q.uids[Q.i]].skipped))Q.rn[Q.uids[Q.i]]=e.target.value.slice(0,2000);return;}if(e.target.id==="impname")S.imp.name=e.target.value;else if(e.target.id==="impmonth")S.imp.month=e.target.value;else if(e.target.id==="impyear")S.imp.year=e.target.value;});
-document.addEventListener("change",async e=>{
-  const uid=e.target?.dataset?.solutionImage;
-  if(uid){
-    const file=e.target.files?.[0];
-    if(!file)return;
-    const button=e.target.previousElementSibling;
-    button.disabled=true;
-    try{
-      const images=await attachSolutionImage(uid,file);
-      if(!images)return;
-      for(const picker of document.querySelectorAll("[data-solution-image]")){
-        if(picker.dataset.solutionImage!==uid)continue;
-        const figures=picker.closest(".sol").querySelector("[data-solution-figures]");
-        figures.innerHTML=figs(images);
-        figures.hidden=false;
-      }
-      toast("Solution image saved.");
-    }catch(error){toast(error.message);}
-    finally{e.target.value="";button.disabled=false;}
-    return;
-  }
+document.addEventListener("change",e=>{
   const d=e.target&&e.target.dataset&&e.target.dataset.change;
   if(d==="pack"){S.sel.pack=e.target.value;render();}
   else if(d==="custom"){tgt().custom=Math.max(1,Math.min(200,parseInt(e.target.value,10)||1));render();}

@@ -167,3 +167,42 @@ test('a submitted test kept for recovery never appears in Continue and saves fro
   assert.equal(cloud.bank('alice').history[0].bySubject.Geography.correct,50);
   assert.equal(b.run('QUIZ_DRAFTS.rows.length'),0);
 });
+
+test('an unreadable pending save does not block valid answers stored after it',async()=>{
+  const a=fixture(), cloud=remote(a.run('mergeProgress'));
+  await a.open(cloud.store('alice'));
+  a.run("recordAnswer('paper:1','A');recordAnswer('paper:2','B')");
+  const [badKey,goodKey]=[...a.storage.keys()].filter(key=>key.startsWith('solo-progress-v2:'));
+  a.storage.set(badKey,'{broken JSON');
+  const b=fixture(a.storage);
+  await b.open(cloud.store('alice'));
+  await b.run('flush()');
+  assert.equal(cloud.bank('alice').prog.paper[2].w,1);
+  assert.equal(a.storage.has(goodKey),false);
+  assert.equal(a.storage.get(badKey),'{broken JSON');
+  assert.match(b.run('syncStatusText()'),/Unreadable saves/);
+});
+
+test('partial restore keeps the backup selected and retries history without replaying restored sets',async()=>{
+  const f=fixture(), cloud=remote(f.run('mergeProgress')), store=cloud.store('alice');
+  const saveResult=store.saveTestResult,savePack=store.savePack;
+  let fail=true,packWrites=0;
+  store.savePack=async pack=>{packWrites++;return savePack(pack);};
+  store.saveTestResult=async result=>{if(fail)throw Error('Offline');return saveResult(result);};
+  await f.open(store);
+  f.run(`globalThis.messages=[];toast=message=>messages.push(message);
+    const backup=JSON.parse(buildBackup());
+    backup.test_history=[{id:'static:restore',date:1700000000000,space:'static',total:50,correct:50,
+      incorrect:0,skipped:0,marks:100,maxMarks:100,mode:'exam',label:'Restored test'}];
+    S.bk.parsed=parseBackup(JSON.stringify(backup));`);
+  await f.run('restoreBackup()');
+  assert.match(f.run('S.bk.error'),/Test history could not be saved/);
+  assert.equal(f.run('S.bk.parsed.bankRestored'),true);
+  assert.equal(cloud.bank('alice').history.length,0);
+  fail=false;
+  await f.run('restoreBackup()');
+  assert.equal(packWrites,1);
+  assert.equal(cloud.bank('alice').history.length,1);
+  assert.equal(f.run('S.bk.parsed'),null);
+  assert.match(f.run('messages.at(-1)'),/^Restored/);
+});
