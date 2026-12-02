@@ -27,7 +27,7 @@ test('analysis and chart rendering never change active practice space, questions
 });
 test('first, latest and repeat bases use distinct recorded outcomes without inventing missing history',()=>{
   const {run}=fixture();
-  assert.equal(run(`(()=>{const q={uid:'test:1'};S.prog={'test:1':{a:3,l:'c',first:{ok:false,skipped:false},repeat:{a:2,c:2,sk:1}}};return dashStats([q],'first').pct===0&&dashStats([q],'latest').pct===100&&dashStats([q],'repeat').n===2&&dashStats([q],'repeat').pct===100&&dashStats([q],'repeat').sk===1;})()`),true);
+  assert.equal(run(`(()=>{const q={uid:'test:1'};S.prog={'test:1':{a:3,l:'c',first:{ok:false,skipped:false},repeat:{a:2,c:2,sk:1}}};return dashStats([q],'first').pct===0&&dashStats([q],'latest').pct===100&&dashStats([q],'repeat').n===3&&dashStats([q],'repeat').pct===67&&dashStats([q],'repeat').sk===1;})()`),true);
   assert.equal(run(`(()=>{const q={uid:'test:1'};S.prog={'test:1':{a:5,l:'c'}};const a=dashStats([q],'first');return a.pct===null&&a.unknown===1&&a.band==='unrecorded';})()`),true);
 });
 test('small samples and unanswered topics are kept out of established SWOT bands',()=>{
@@ -40,7 +40,7 @@ test('the displayed percentage bands use enough distinct questions and include b
 });
 test('coverage, confidence, due reviews and recorded timing use their own denominators',()=>{
   const {run}=fixture();
-  assert.equal(run(`(()=>{const qs=[{uid:'a'},{uid:'b'},{uid:'c'}];S.prog={a:{a:2,l:'w',m:1,cf:'s',dd:addDays(dayKey(),-2),ts:120,tn:2,w:2},b:{a:1,l:'c',cf:'s',dd:addDays(dayKey(),-1),dr:dayKey(),ts:60,tn:1},c:{sk:1,m:1,dd:addDays(dayKey(),1)}};const a=dashStats(qs,'latest');return a.n===2&&a.ok===1&&a.answered===2&&a.surePct===50&&a.confWrong===1&&a.repeated===1&&a.due===1&&a.done===1&&a.avgTime===60;})()`),true);
+  assert.equal(run(`(()=>{const qs=[{uid:'a'},{uid:'b'},{uid:'c'}];S.prog={a:{a:2,l:'w',m:1,cf:'s',dd:addDays(dayKey(),-2),ts:120,tn:2,w:2},b:{a:1,l:'c',cf:'s',dd:addDays(dayKey(),-1),dr:dayKey(),ts:60,tn:1},c:{sk:1,m:1,dd:addDays(dayKey(),1)}};const a=dashStats(qs,'latest');return a.n===3&&a.ok===1&&a.coverage===100&&a.surePct===50&&a.confWrong===1&&a.repeated===1&&a.due===1&&a.done===1&&a.avgTime===60;})()`),true);
 });
 test('the subject profile draws exactly one personal data series and includes evidence counts',()=>{
   const {run}=fixture();
@@ -104,7 +104,7 @@ test('overview keeps four metrics and moves detailed analysis into a closed disc
 });
 test('chart point score uses the selected accuracy basis and exposes evidence and limited data',()=>{
   const {run}=fixture();
-  assert.equal(run(`(()=>{for(const mode of ['first','latest','repeat']){DASH.mode=mode;for(const s of dashSubjectRows(dashQuestions())){const html=dashRadarPoint(s,10,20);if(!html.includes(dashPercent(s.stats.pct))||!html.includes(dashModeName())||!html.includes(s.stats.ok+'/'+s.stats.n+' correct')||!html.includes('tabindex="0"'))return false;}}return dashRadarPoint({name:'Small sample',stats:{n:2,ok:1,pct:50,observed:2}},10,20).includes('Limited data');})()`),true);
+  assert.equal(run(`(()=>{for(const mode of ['first','latest','repeat']){DASH.mode=mode;for(const s of dashSubjectRows(dashQuestions())){const html=dashRadarPoint(s,10,20);if(!html.includes(dashPercent(s.stats.pct))||!html.includes(dashModeName())||!html.includes(dashAttemptCounts(s.stats))||!html.includes('tabindex="0"'))return false;}}return dashRadarPoint({name:'Small sample',stats:{n:2,ok:1,sk:0,skipRate:0,pct:50,observed:2}},10,20).includes('Limited data');})()`),true);
 });
 test('SWOT cards filter results then request smooth scrolling to the heatmap',()=>{
   const {run,events,nodes}=fixture(),calls=[];
@@ -131,7 +131,7 @@ test('sign-out removes any topic drawer before rendering the login screen',()=>{
   assert.ok(nodes.get('app').innerHTML.includes('aemail'));
 });
 
-test('heatmap shows the full bank, with skipped-only questions inside unanswered',()=>{
+test('heatmap shows skipped and untouched questions separately',()=>{
   const {run}=fixture();
   const result=JSON.parse(run(`JSON.stringify((()=>{
     const qs=Array.from({length:5},(_,i)=>({uid:'q:'+i,subject:'Polity',topic:'Rights',space:'static'}));
@@ -148,14 +148,14 @@ test('heatmap shows the full bank, with skipped-only questions inside unanswered
     return {first:dashBreakdown(first),latest:dashBreakdown(latest),pct:first.pct,
       skipLabel:dashEvidence(skipped),untouchedLabel:dashEvidence(untouched)};
   })())`));
-  assert.equal(result.first,'5 questions · 1 correct · 1 incorrect · 2 unanswered (1 skipped) · 1 history unavailable');
-  assert.equal(result.latest,'5 questions · 2 correct · 1 incorrect · 2 unanswered (1 skipped)');
-  assert.equal(result.pct,50);
+  assert.equal(result.first,'5 questions · 1 correct · 1 incorrect · 1 skipped · 1 untouched · 1 history unavailable');
+  assert.equal(result.latest,'5 questions · 2 correct · 1 incorrect · 1 skipped · 1 untouched');
+  assert.equal(result.pct,33);
   assert.equal(result.skipLabel,'Skipped only');
   assert.equal(result.untouchedLabel,'Not attempted yet');
 });
 
-test('repeat breakdown counts distinct questions while accuracy counts repeated answers',()=>{
+test('repeat breakdown counts distinct questions while success includes every repeat and skip',()=>{
   const {run}=fixture();
   const result=JSON.parse(run(`JSON.stringify((()=>{
     const qs=[{uid:'a'},{uid:'b'},{uid:'c'}];
@@ -163,6 +163,29 @@ test('repeat breakdown counts distinct questions while accuracy counts repeated 
     const stats=dashStats(qs,'repeat');
     return {text:dashBreakdown(stats),pct:stats.pct};
   })())`));
-  assert.equal(result.text,'3 questions · 0 correct · 1 incorrect · 2 unanswered (1 skipped) · 1 also skipped on another attempt');
-  assert.equal(result.pct,67);
+  assert.equal(result.text,'3 questions · 0 correct · 1 incorrect · 1 skipped · 0 untouched · 1 without an attempt in this view');
+  assert.equal(result.pct,40);
+});
+
+test('recording a skip after a correct answer changes latest and repeat results while retaining the first result',()=>{
+  const {run}=fixture();
+  assert.equal(run(`(()=>{
+    queueSave=()=>{};
+    const q=S.qs[0];
+    S.prog={};
+    recordAnswer(q.uid,'A');
+    recordSkip(q.uid);
+    const first=dashStats([q],'first'),latest=dashStats([q],'latest'),repeat=dashStats([q],'repeat');
+    return first.pct===100 && latest.pct===0 && latest.skipRate===100 && repeat.sk===1 &&
+      lastAnswer(S.prog[q.uid])==='c' && latest.coverage===100;
+  })()`),true);
+});
+test('distinct skipped questions qualify topics for SWOT, while untouched questions do not',()=>{
+  const {run}=fixture();
+  assert.equal(run(`(()=>{
+    const qs=Array.from({length:6},(_,i)=>({uid:'q:'+i}));
+    S.prog=Object.fromEntries(qs.slice(0,5).map(q=>[q.uid,{l:'s',sk:1,first:{skipped:true}}]));
+    const stats=dashStats(qs,'latest');
+    return stats.band==='threat'&&stats.observed===5&&stats.pct===0&&stats.skipRate===100&&stats.untouched===1;
+  })()`),true);
 });

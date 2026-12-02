@@ -492,11 +492,13 @@ const dayKey=t=>{const d=t?new Date(t):new Date();return d.getFullYear()+"-"+Str
 const addDays=(k,n)=>{const a=k.split("-").map(Number);return dayKey(new Date(a[0],a[1]-1,a[2]+n).getTime());};
 const BOX_DAYS=[0,1,2,4,8,16],SLOW_S=90,CLEAR_DAYS=3,DUE_CAP=10;
 const CONF={s:"Sure",h:"50-50",g:"Guess"},WHY={k:"Didn't know",c:"Confused options",m:"Misread",s:"Silly mistake"};
-const dueDay=p=>{if(!p||(!p.a&&!p.sk))return null;return p.dd||addDays(dayKey(p.t||Date.now()),p.a&&p.l==="c"?2:1);};
+// A skip records the latest attempt while retaining the latest actual answer.
+const lastAnswer=p=>p.l==="s"?(p.a?(p.x?"w":"c"):""):p.l;
+const dueDay=p=>{if(!p||(!p.a&&!p.sk))return null;return p.dd||addDays(dayKey(p.t||Date.now()),p.a&&lastAnswer(p)==="c"?2:1);};
 const Z2=1.28*1.28,wilsonAcc=(ok,n)=>n?(ok/n+Z2/(2*n))/(1+Z2/n):0.5;
 function topicScore(qs){
   let att=0,ok=0,cw=0,last=0;
-  for(const q of qs){const p=S.prog[q.uid];if(!p||!p.a)continue;att++;if(p.l==="c")ok++;if(p.l==="w"&&p.cf==="s")cw++;if(p.t>last)last=p.t;}
+  for(const q of qs){const p=S.prog[q.uid];if(!p||!p.a)continue;att++;if(lastAnswer(p)==="c")ok++;if(lastAnswer(p)==="w"&&p.cf==="s")cw++;if(p.t>last)last=p.t;}
   if(!att)return null;
   const adj=wilsonAcc(ok,att),days=last?Math.max(0,Math.floor((Date.now()-last)/86400000)):0;
   return {att,ok,adj,cw,days,score:0.6*(1-adj)+0.2*(cw/att)+0.2*Math.min(1,days/14)};
@@ -518,9 +520,9 @@ function dailyReason(p,today=dayKey()){
   if(!p||(!p.a&&!p.sk)||p.dr===today||(p.t&&dayKey(p.t)===today))return null;
   const due=dueDay(p);
   if(due&&due<today)return {rank:0,label:"Overdue review"};
-  if(p.l==="w"&&p.cf==="s")return {rank:1,label:"Confident but wrong"};
+  if(lastAnswer(p)==="w"&&p.cf==="s")return {rank:1,label:"Confident but wrong"};
   if(p.m&&(p.w||0)+(p.sk||0)>=2)return {rank:2,label:"Repeated mistake"};
-  if(p.l==="c"&&(p.cf==="g"||p.cf==="h"))return {rank:3,label:p.cf==="g"?"Correct guess":"Correct with uncertainty"};
+  if(lastAnswer(p)==="c"&&(p.cf==="g"||p.cf==="h"))return {rank:3,label:p.cf==="g"?"Correct guess":"Correct with uncertainty"};
   if(due&&due<=today)return {rank:4,label:"Due today"};
   if(p.m)return {rank:5,label:p.a?"Mistake to revisit":"Skipped question"};
   return null;
@@ -685,7 +687,13 @@ function captureProgress(pid,replace=false,operationId=""){
   for(const no of new Set([...Object.keys(previous),...Object.keys(items)])){
     const before=previous[no]||null,after=items[no]||null;if(progressEqual(before,after))continue;
     const q=pack?.questions.find(q=>String(q.no)===no);
-    changes.push({no,before:before?cleanProgress(before):null,after:after?cleanProgress(after):null,replace,...(q?{identity:questionIdentity(q)}:{})});
+    const previousFields=before?cleanProgress(before):null;
+    if(!replace&&previousFields&&after&&(after.a>(before.a||0)||after.sk>(before.sk||0))){
+      // Send the outcome even when it matches this device's previous result.
+      delete previousFields.l;
+      if(after.l!=="s")delete previousFields.x;
+    }
+    changes.push({no,before:previousFields,after:after?cleanProgress(after):null,replace,...(q?{identity:questionIdentity(q)}:{})});
   }
   if(!changes.length)return;
   progressStamp=[...h.ops.values()].reduce((n,op)=>Math.max(n,Number(op.created)||0),Math.max(Date.now()-1,progressStamp))+1;
@@ -793,7 +801,7 @@ window.addEventListener?.('offline',()=>{saveQuizSession();updateSyncStatus();})
 
 function stat(list){
   let att=0,ok=0,mis=0,ever=0;
-  for(const q of list){const p=S.prog[q.uid];if(!p)continue;if(p.a>0){att++;if(p.l==="c")ok++;}if(p.m)mis++;if(p.w>0||p.sk>0)ever++;}
+  for(const q of list){const p=S.prog[q.uid];if(!p)continue;if(p.a>0){att++;if(lastAnswer(p)==="c")ok++;}if(p.m)mis++;if(p.w>0||p.sk>0)ever++;}
   return {n:list.length,att,ok,mis,ever};
 }
 const pct=s=>s.att?Math.round(s.ok/s.att*100):null;
@@ -1360,7 +1368,7 @@ function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor
 const latestPack=()=>spacePacks().filter(p=>p.ts).sort((a,b)=>b.ts-a.ts)[0]||null;
 const effCount=o=>o.count==="custom"?Math.max(1,Math.min(200,parseInt(o.custom,10)||1)):o.count;
 const tgt=()=>S.view==="smart"?S.smart:S.sel;
-const priority=q=>{const p=S.prog[q.uid]||{};const w=p.w||0,sk=p.sk||0;return w>=2||w+sk>=3||(p.l==="w"&&p.cf==="s")?3:w===1?2:1;};
+const priority=q=>{const p=S.prog[q.uid]||{};const w=p.w||0,sk=p.sk||0;return w>=2||w+sk>=3||(lastAnswer(p)==="w"&&p.cf==="s")?3:w===1?2:1;};
 const PRI={3:"High priority",2:"Mid priority",1:"Low priority"};
 function smartPool(sub,o){
   return openMistakes().filter(q=>(!sub||q.subject===sub)&&(!o||!o.subjects||!o.subjects.size||o.subjects.has(q.subject))&&(!o||!o.topics||!o.topics.size||o.topics.has(topicKey(q.subject,q.topic)))&&monthOk(o,q)&&sourceExamOk(o,q)&&!((S.prog[q.uid].cd||[]).includes(dayKey()))).sort((a,b)=>priority(b)-priority(a)||(S.prog[a.uid].t-S.prog[b.uid].t));
@@ -1888,7 +1896,7 @@ function reviewOptions(q,pick=""){
 }
 function qCard(q,extra,pickArg,status){
   const p=S.prog[q.uid]||{},pick=pickArg!==undefined&&pickArg!==null?pickArg:(p.x||"");
-  const chip=status==="ok"?`<span class="chip2 ok">Correct</span>`:status==="bad"?`<span class="chip2 bad">Incorrect</span>`:status==="skip"?`<span class="chip2 skip">Skipped</span>`:status==="unanswered"?`<span class="chip2 skip">Unanswered</span>`:status==="unknown"?`<span class="chip2 skip">History unavailable</span>`:"";
+  const chip=status==="ok"?`<span class="chip2 ok">Correct</span>`:status==="bad"?`<span class="chip2 bad">Incorrect</span>`:status==="skip"?`<span class="chip2 skip">Skipped</span>`:status==="untouched"?`<span class="chip2 skip">Untouched</span>`:status==="no-attempt"?`<span class="chip2 skip">No attempt in this view</span>`:status==="unknown"?`<span class="chip2 skip">History unavailable</span>`:"";
   return `<details class="mq"><summary><span class="muted">Q${q.no}</span>${chip}<span class="q">${esc(questionDisplayText(q.text))}</span></summary><div class="body">${figs(q.qimg)}${reviewOptions(q,pick)}${reasoningNote(p.rn)}${solution(q)}<div class="row sp"><span class="muted" style="font-size:13px">${extra||""}</span>${bmBtn(q.uid)}</div></div></details>`;
 }
 function nbQuestion(q){
@@ -1933,7 +1941,7 @@ async function doMove(uid,sj,tp){
   assertBank(context);
   S.packs=S.packs.map(x=>x===pk?updated:x);rebuild();render();toast("Moved to "+sj+" \u203a "+tp);
 }
-const stOf=q=>{const p=S.prog[q.uid];return p&&p.a?(p.l==="c"?"ok":"bad"):(p&&p.sk?"skip":"new");};
+const stOf=q=>{const p=S.prog[q.uid];return p&&p.a?(lastAnswer(p)==="c"?"ok":"bad"):(p&&p.sk?"skip":"new");};
 function trList(){
   const T=S.tr||{},all=T.year?pyqYearQuestions(T.year):S.qs.filter(q=>q.packId===T.pid).sort((a,b)=>a.no-b.no),f=T.f||"all";
   return {all,list:f==="all"?all:all.filter(q=>stOf(q)===f),f};
@@ -1963,7 +1971,7 @@ function viewTest(){
 function testsCard(){
   const tests=spacePacks().slice().sort((a,b)=>(b.ts||0)-(a.ts||0));if(!tests.length)return "";
   const show=tests;
-  return `<section class="card"><h2>Review a test</h2><p class="muted">Open a whole test with your answers, solutions and reasons for mistakes</p><div class="scrolllist">${show.map(p=>{const qs=S.qs.filter(q=>q.packId===p.id);let a=0,ok=0;qs.forEach(q=>{const x=S.prog[q.uid];if(x&&x.a){a++;if(x.l==="c")ok++;}});return `<div class="pack"><div><strong>${esc(p.title)}</strong><div class="muted" style="font-size:14px">${a} of ${qs.length} attempted${a?` \u00b7 ${ok} correct`:""}</div></div><button class="btn sm" data-act="testopen" data-v="${esc(p.id)}">Review</button></div>`;}).join("")}</div></section>`;
+  return `<section class="card"><h2>Review a test</h2><p class="muted">Open a whole test with your answers, solutions and reasons for mistakes</p><div class="scrolllist">${show.map(p=>{const qs=S.qs.filter(q=>q.packId===p.id);let a=0,ok=0;qs.forEach(q=>{const x=S.prog[q.uid];if(x&&x.a){a++;if(lastAnswer(x)==="c")ok++;}});return `<div class="pack"><div><strong>${esc(p.title)}</strong><div class="muted" style="font-size:14px">${a} of ${qs.length} attempted${a?` \u00b7 ${ok} correct`:""}</div></div><button class="btn sm" data-act="testopen" data-v="${esc(p.id)}">Review</button></div>`;}).join("")}</div></section>`;
 }
 function viewNotebook(){
   const back=`<button class="backlink" data-act="home">← Back to Practice</button>`;
@@ -2000,8 +2008,8 @@ function viewMarks(){
 function insightsHtml(){
   let cs=0,cn=0,gs=0,gn=0,tt=0,tn=0,slow=0,wt=0;const why={k:0,c:0,m:0,s:0};
   for(const q of S.qs){const p=S.prog[q.uid];if(!p||!p.a)continue;
-    if(p.cf==="s"){cn++;if(p.l==="c")cs++;}
-    if(p.cf==="g"){gn++;if(p.l==="c")gs++;}
+    if(p.cf==="s"){cn++;if(lastAnswer(p)==="c")cs++;}
+    if(p.cf==="g"){gn++;if(lastAnswer(p)==="c")gs++;}
     if(p.tn){tt+=p.ts||0;tn+=p.tn;}
     if(p.sl)slow++;
     if(p.w>0&&p.wy&&why[p.wy]!==undefined){why[p.wy]++;wt++;}}
@@ -2236,7 +2244,7 @@ function buildAnalysis(){
     const space=packSpace(pk.id),sp=space==="ca"?"current-affairs":space;
     for(const q of pk.questions){
       const p=S.prog[pk.id+":"+q.no];if(!p||!(p.a||p.sk||p.b))continue;
-      const st=p.a?(p.l==="c"?"correct":"wrong"):p.sk?"skipped":"new";
+      const st=p.a?(lastAnswer(p)==="c"?"correct":"wrong"):p.sk?"skipped":"new";
       rows.push([sp,pk.title,q.no,canonicalSubject(q.subject),q.topic,st,p.a||0,p.w||0,p.sk||0,p.c||0,CONF[p.cf]||"",WHY[p.wy]||"",p.tm||"",p.tn?Math.round((p.ts||0)/p.tn):"",p.sl?1:0,p.bx||"",p.a?dueDay(p):"",p.t?dayKey(p.t):"",p.b?1:0,p.m?1:0,p.first?(p.first.skipped?"skipped":p.first.ok?"correct":"wrong"):"unknown",p.first?.pick||"",p.repeat?.a||0,p.repeat?.c||0,p.repeat?.sk||0].map(cell).join(","));
     }
   }
@@ -2352,7 +2360,7 @@ function recordSkip(uid){
   const operationId=quizEventId(uid,'skip'),existing=PROGRESS.ops.get(operationId)?.changes.find(c=>c.no===String(S.byUid.get(uid)?.no));if(existing)return existing.before?.a||existing.before?.sk?'repeat':'first';
   const q=S.byUid.get(uid),p=getP(uid);
   const attemptType=trackAttempt(p,{skipped:true,reason:S.quiz?.rn?.[uid]||""});
-  p.sk=(p.sk||0)+1;p.m=1;p.t=Date.now();p.bx=1;p.dd=addDays(dayKey(p.t),1);p.cd=[];markDailyReview(uid);queueSave(q.packId,false,operationId);return attemptType;
+  p.sk=(p.sk||0)+1;p.l="s";p.m=1;p.t=Date.now();p.bx=1;p.dd=addDays(dayKey(p.t),1);p.cd=[];markDailyReview(uid);queueSave(q.packId,false,operationId);return attemptType;
 }
 function quizEventId(uid,kind){const Q=S.quiz;if(!Q||Q.done||!Q.id)return '';Q.events=Q.events||{};Q.slots=Q.slots||Object.fromEntries(Q.uids.map((u,i)=>[u,i]));const key=uid+':'+kind;if(!Q.events[key]){Q.events[key]=Q.id+':'+Q.slots[uid]+':'+(Q.mode==='exam'?'result':kind);saveQuizSession();}return Q.events[key];}
 function startQuiz(uids,o){
@@ -2704,7 +2712,7 @@ document.addEventListener("click",event=>{
 const DASH={testLength:50,testSubject:"",open:true,scope:"mixed",mode:"first",band:"all",source:"",query:"",heatBy:"topic",detail:null,showQuestions:false,expanded:{},heatLimits:{},heatOpen:{},topicTrigger:null,insightsOpen:false};
 const DASH_BANDS={strength:{label:"Strengths",rule:"Above 70%",hint:"Keep these warm with light revision",colour:"#61d9a0"},opportunity:{label:"Opportunities",rule:"60–70%",hint:"A little practice can make these strengths",colour:"#86aaff"},weakness:{label:"Weaknesses",rule:"30–59%",hint:"Revisit concepts, then practise",colour:"#efc65d"},threat:{label:"Threats",rule:"Below 30%",hint:"Give these topics focused attention",colour:"#ff7d86"}};
 const DASH_MIN=5;
-const dashModeName=()=>({first:"First attempt",latest:"Latest answer",repeat:"Repeat practice"}[DASH.mode]);
+const dashModeName=()=>({first:"First attempt",latest:"Latest attempt",repeat:"Repeat practice"}[DASH.mode]);
 const dashPc=(ok,n)=>n?Math.round(ok/n*100):null;
 const dashPercent=value=>value===null?"—":value+"%";
 const dashShort=name=>({"Polity and Governance":"Polity","Modern Indian History":"History","Environment and Ecology":"Environment","Quantitative Aptitude":"Numeracy","Logical Reasoning":"Reasoning","Reading Comprehension":"Comprehension"}[canonicalSubject(name)]||canonicalSubject(name));
@@ -2720,52 +2728,57 @@ function dashQuestions(scope=DASH.scope,source=DASH.source){
   }
   return out;
 }
-function dashOutcome(q,mode=DASH.mode){
-  const p=S.prog[q.uid]||{};
-  if(mode==="first")return p.first?{n:p.first.skipped?0:1,ok:!p.first.skipped&&p.first.ok?1:0,sk:p.first.skipped?1:0}:{n:0,ok:0,sk:0};
-  if(mode==="repeat")return {n:p.repeat?.a||0,ok:p.repeat?.c||0,sk:p.repeat?.sk||0};
-  return {n:p.a>0&&["c","w"].includes(p.l)?1:0,ok:p.a>0&&p.l==="c"?1:0,sk:!p.a&&p.sk?1:0};
-}
 function dashQuestionResult(q,mode=DASH.mode){
   const progress=S.prog[q.uid]||{};
   if(mode==="first"){
     const first=progress.first;
-    if(first?.skipped)return {status:"skip",skipped:true};
+    if(first?.skipped)return {status:"skip"};
     if(first)return {status:first.ok?"ok":"bad",pick:first.pick};
-    return {status:progress.a||progress.sk?"unknown":"unanswered"};
+    return {status:progress.a||progress.sk?"unknown":"untouched"};
   }
   const repeat=mode==="repeat";
-  const skipped=!!(repeat?progress.repeat?.sk:progress.sk);
+  const skipped=repeat?progress.repeat?.sk:progress.sk;
   const answered=repeat?progress.repeat?.a:progress.a;
+  if(skipped&&(progress.l==="s"||!answered))return {status:"skip"};
   if(answered&&["c","w"].includes(progress.l)){
-    return {status:progress.l==="c"?"ok":"bad",pick:progress.x,skipped};
+    return {status:progress.l==="c"?"ok":"bad",pick:progress.x};
   }
-  return {status:skipped?"skip":"unanswered",skipped};
+  return {status:progress.a||progress.sk?"no-attempt":"untouched"};
+}
+function dashOutcome(q,mode,result){
+  if(mode==="repeat"){
+    const repeat=S.prog[q.uid]?.repeat;
+    const skipped=repeat?.sk||0;
+    return {n:(repeat?.a||0)+skipped,ok:repeat?.c||0,sk:skipped};
+  }
+  const {status}=result;
+  return {n:Number(["ok","bad","skip"].includes(status)),ok:Number(status==="ok"),sk:Number(status==="skip")};
 }
 function dashStats(qs,mode=DASH.mode){
-  const a={bank:qs.length,n:0,ok:0,sk:0,observed:0,answered:0,unknown:0,visited:0,correctQuestions:0,incorrectQuestions:0,unansweredQuestions:0,unknownQuestions:0,skippedUnanswered:0,skippedAlsoAnswered:0,mistakes:0,due:0,done:0,sure:0,sureOk:0,confWrong:0,repeated:0,uncertain:0,nearClear:0,time:0,timed:0,last:0,reasons:{}};
+  const a={bank:qs.length,n:0,ok:0,sk:0,observed:0,unknown:0,visited:0,correctQuestions:0,incorrectQuestions:0,untouched:0,noAttempt:0,unknownQuestions:0,skippedQuestions:0,mistakes:0,due:0,done:0,sure:0,sureOk:0,confWrong:0,repeated:0,uncertain:0,nearClear:0,time:0,timed:0,last:0,reasons:{}};
   const today=dayKey();
   for(const q of qs){
-    const p=S.prog[q.uid]||{},o=dashOutcome(q,mode);a.n+=o.n;a.ok+=o.ok;a.sk+=o.sk;if(o.n)a.observed++;
-    if(p.a>0)a.answered++;if(!p.first&&(p.a||p.sk))a.unknown++;
+    const p=S.prog[q.uid]||{};
+    const result=dashQuestionResult(q,mode),o=dashOutcome(q,mode,result);
+    a.n+=o.n;a.ok+=o.ok;a.sk+=o.sk;if(o.n)a.observed++;
+    if(!p.first&&(p.a||p.sk))a.unknown++;
     if(p.a||p.sk)a.visited++;
-    const result=dashQuestionResult(q,mode);
     if(result.status==="ok")a.correctQuestions++;
     else if(result.status==="bad")a.incorrectQuestions++;
+    else if(result.status==="skip")a.skippedQuestions++;
     else if(result.status==="unknown")a.unknownQuestions++;
-    else a.unansweredQuestions++;
-    if(result.status==="skip")a.skippedUnanswered++;
-    else if(result.skipped)a.skippedAlsoAnswered++;
+    else if(result.status==="no-attempt")a.noAttempt++;
+    else a.untouched++;
 
     if(p.m)a.mistakes++;if(p.dr===today)a.done++;
     const due=dueDay(p);if(due&&due<=today&&p.dr!==today&&(!p.t||dayKey(p.t)!==today))a.due++;
-    if(p.a&&p.cf==="s"){a.sure++;if(p.l==="c")a.sureOk++;else if(p.l==="w")a.confWrong++;}
-    if(p.m&&p.w>=2)a.repeated++;if(p.l==="c"&&["g","h"].includes(p.cf))a.uncertain++;
+    if(p.a&&p.cf==="s"){a.sure++;if(lastAnswer(p)==="c")a.sureOk++;else if(lastAnswer(p)==="w")a.confWrong++;}
+    if(p.m&&p.w>=2)a.repeated++;if(lastAnswer(p)==="c"&&["g","h"].includes(p.cf))a.uncertain++;
     if(p.m&&(p.cd||[]).length===CLEAR_DAYS-1)a.nearClear++;
     if(p.tn>0){a.time+=p.ts||0;a.timed+=p.tn;}a.last=Math.max(a.last,p.t||0);
     if(p.wy&&p.w>0)a.reasons[p.wy]=(a.reasons[p.wy]||0)+1;
   }
-  a.pct=dashPc(a.ok,a.n);a.coverage=dashPc(a.answered,a.bank);a.surePct=dashPc(a.sureOk,a.sure);a.avgTime=a.timed?Math.round(a.time/a.timed):null;
+  a.pct=dashPc(a.ok,a.n);a.coverage=dashPc(a.visited,a.bank);a.skipRate=dashPc(a.sk,a.n);a.surePct=dashPc(a.sureOk,a.sure);a.avgTime=a.timed?Math.round(a.time/a.timed):null;
   a.band=a.n===0?(mode==="first"&&a.unknown?"unrecorded":"new"):a.observed<DASH_MIN?"limited":a.pct>70?"strength":a.pct>=60?"opportunity":a.pct>=30?"weakness":"threat";
   return a;
 }
@@ -2778,18 +2791,20 @@ function dashSubjectRows(qs){
   const groups=new Map();for(const q of qs){if(!groups.has(q.subject))groups.set(q.subject,[]);groups.get(q.subject).push(q);}
   return [...groups].map(([name,items])=>({name,stats:dashStats(items)})).sort((a,b)=>b.stats.n-a.stats.n||a.name.localeCompare(b.name));
 }
+function dashAttemptCounts(a){
+  return `${a.ok} correct · ${a.n-a.ok-a.sk} incorrect · ${a.sk} skipped`;
+}
 function dashBreakdown(a){
-  const unanswered=a.skippedUnanswered?`${a.unansweredQuestions} unanswered (${a.skippedUnanswered} skipped)`:`${a.unansweredQuestions} unanswered`;
-  const counts=[`${a.bank} questions`,`${a.correctQuestions} correct`,`${a.incorrectQuestions} incorrect`,unanswered];
+  const counts=[`${a.bank} questions`,`${a.correctQuestions} correct`,`${a.incorrectQuestions} incorrect`,`${a.skippedQuestions} skipped`,`${a.untouched} untouched`];
+  if(a.noAttempt)counts.push(`${a.noAttempt} without an attempt in this view`);
   if(a.unknownQuestions)counts.push(`${a.unknownQuestions} history unavailable`);
-  if(a.skippedAlsoAnswered)counts.push(`${a.skippedAlsoAnswered} also skipped on another attempt`);
   return counts.join(" · ");
 }
 function dashEvidence(a){
-  if(a.n)return `${a.ok}/${a.n} correct · ${a.observed} distinct questions`;
+  if(a.n===a.sk&&a.sk)return "Skipped only";
+  if(a.n)return `${dashAttemptCounts(a)} · ${a.observed} distinct questions`;
   if(a.band==="unrecorded")return "First-attempt history unavailable";
-  if(a.skippedUnanswered)return "Skipped only";
-  return a.visited?"No answers in this practice mode":"Not attempted yet";
+  return a.visited?"No attempts in this practice mode":"Not attempted yet";
 }
 function dashPill(a){
   if(a.band==="limited")return '<span class="swot-evidence">Limited data</span>';
@@ -2798,18 +2813,18 @@ function dashPill(a){
 }
 function dashFilteredRows(rows){const query=DASH.query.trim().toLowerCase();return rows.filter(r=>(DASH.band==="all"||r.stats.band===DASH.band)&&(!query||(r.label+" "+r.subject+" "+SPACES[r.space].label).toLowerCase().includes(query)));}
 function dashRadarPoint(subject,x,y){
-  const a=subject.stats,label=`${subject.name}: ${dashPercent(a.pct)} ${dashModeName().toLowerCase()} accuracy. ${dashEvidence(a)}${a.observed<DASH_MIN?'. Limited data':''}`;
-  return `<g class="swot-radar-target" tabindex="0" role="button" aria-label="${esc(label)}" data-dash-act="radar-score"><circle cx="${x}" cy="${y}" r="14" class="swot-radar-hit"/><circle cx="${x}" cy="${y}" r="4.5" class="swot-radar-point"/><g class="swot-radar-tooltip" aria-hidden="true"><rect x="18" y="4" width="424" height="79" rx="10"/><text x="32" y="27" class="swot-tooltip-title">${esc(dashShort(subject.name))} · ${dashPercent(a.pct)}</text><text x="32" y="48">${dashModeName()} · ${a.ok}/${a.n} correct</text><text x="32" y="68">${a.observed} distinct questions${a.observed<DASH_MIN?' · Limited data':''}</text></g></g>`;
+  const a=subject.stats,label=`${subject.name}: ${dashPercent(a.pct)} ${dashModeName().toLowerCase()} success rate. ${dashEvidence(a)}${a.observed<DASH_MIN?'. Limited data':''}`;
+  return `<g class="swot-radar-target" tabindex="0" role="button" aria-label="${esc(label)}" data-dash-act="radar-score"><circle cx="${x}" cy="${y}" r="14" class="swot-radar-hit"/><circle cx="${x}" cy="${y}" r="4.5" class="swot-radar-point"/><g class="swot-radar-tooltip" aria-hidden="true"><rect x="18" y="4" width="424" height="79" rx="10"/><text x="32" y="27" class="swot-tooltip-title">${esc(dashShort(subject.name))} · ${dashPercent(a.pct)}</text><text x="32" y="48">${dashModeName()} · ${dashAttemptCounts(a)}</text><text x="32" y="68">${a.observed} distinct questions · ${dashPercent(a.skipRate)} skip rate${a.observed<DASH_MIN?' · Limited data':''}</text></g></g>`;
 }
 function dashRadar(subjects){
   const axes=subjects.filter(s=>s.stats.n>0).slice(0,8),cx=230,cy=186,r=118;
-  if(axes.length<3)return `<div class="swot-radar-empty">${ic("heat")}<p>Answer questions in three subjects to build your profile.</p><span class="hint">Available subject values are listed below.</span></div>`;
+  if(axes.length<3)return `<div class="swot-radar-empty">${ic("heat")}<p>Answer or skip questions in three subjects to build your profile.</p><span class="hint">Available subject values are listed below.</span></div>`;
   const xy=(i,v,extra=0)=>{const t=-Math.PI/2+i*Math.PI*2/axes.length;return [cx+(r*v/100+extra)*Math.cos(t),cy+(r*v/100+extra)*Math.sin(t)];};
   const points=v=>axes.map((s,i)=>xy(i,typeof v==="number"?v:s.stats.pct).map(x=>x.toFixed(1)).join(",")).join(" ");
   const labels=axes.map((s,i)=>{const [x,y]=xy(i,100,29),name=dashShort(s.name),words=name.split(" "),lines=name.length>18?[words.slice(0,Math.ceil(words.length/2)).join(" "),words.slice(Math.ceil(words.length/2)).join(" ")]:[name];return `<text x="${x}" y="${y}" text-anchor="${Math.abs(x-cx)<20?"middle":x>cx?"start":"end"}">${lines.map((line,j)=>`<tspan x="${x}" dy="${j?18:0}">${esc(line)}</tspan>`).join("")}</text>`;}).join("");
-  return `<svg class="swot-radar" viewBox="0 0 460 375" role="group" aria-labelledby="swot-radar-title swot-radar-desc"><title id="swot-radar-title">Your subject accuracy</title><desc id="swot-radar-desc">One series showing your ${dashModeName().toLowerCase()} accuracy. ${axes.map(s=>s.name+": "+s.stats.pct+" percent, "+s.stats.observed+" distinct questions").join(". ")}. Full values are listed below.</desc>${[20,40,60,80,100].map(v=>`<polygon class="swot-radar-grid" points="${points(v)}"/>`).join("")}${axes.map((s,i)=>{const [x,y]=xy(i,100);return `<path class="swot-radar-grid" d="M${cx},${cy} L${x},${y}"/>`;}).join("")}${[20,40,60,80,100].map(v=>`<text class="swot-radar-tick" x="${cx+7}" y="${cy-r*v/100-3}">${v}</text>`).join("")}<polygon class="swot-radar-you" points="${points(null)}"/>${labels}${axes.map((s,i)=>{const [x,y]=xy(i,s.stats.pct);return dashRadarPoint(s,x,y);}).join("")}</svg><div class="swot-chart-legend"><i></i> You <span>· ${dashModeName()}</span></div>${subjects.filter(s=>s.stats.n>0).length>8?'<p class="hint">Eight most-practised subjects shown. All subjects are listed below.</p>':""}`;
+  return `<svg class="swot-radar" viewBox="0 0 460 375" role="group" aria-labelledby="swot-radar-title swot-radar-desc"><title id="swot-radar-title">Your subject success rate</title><desc id="swot-radar-desc">One series showing your ${dashModeName().toLowerCase()} success rate. ${axes.map(s=>s.name+": "+s.stats.pct+" percent, "+s.stats.observed+" distinct questions").join(". ")}. Full values are listed below.</desc>${[20,40,60,80,100].map(v=>`<polygon class="swot-radar-grid" points="${points(v)}"/>`).join("")}${axes.map((s,i)=>{const [x,y]=xy(i,100);return `<path class="swot-radar-grid" d="M${cx},${cy} L${x},${y}"/>`;}).join("")}${[20,40,60,80,100].map(v=>`<text class="swot-radar-tick" x="${cx+7}" y="${cy-r*v/100-3}">${v}</text>`).join("")}<polygon class="swot-radar-you" points="${points(null)}"/>${labels}${axes.map((s,i)=>{const [x,y]=xy(i,s.stats.pct);return dashRadarPoint(s,x,y);}).join("")}</svg><div class="swot-chart-legend"><i></i> You <span>· ${dashModeName()}</span></div>${subjects.filter(s=>s.stats.n>0).length>8?'<p class="hint">Eight most-practised subjects shown. All subjects are listed below.</p>':""}`;
 }
-function dashTile(row){const a=row.stats;return `<button class="swot-heat-tile ${a.band}${DASH.detail===row.id?" selected":""}" data-dash-act="detail" data-key="${esc(row.id)}" aria-label="${esc(SPACES[row.space].label+", "+row.subject+", "+row.label+", "+dashPercent(a.pct)+", "+dashBreakdown(a))}">${DASH.scope==="mixed"?`<span class="swot-tile-space">${SPACES[row.space].label}</span>`:""}<span class="swot-tile-label">${esc(row.label)}</span><strong>${dashPercent(a.pct)}</strong><span class="swot-tile-count">${esc(dashBreakdown(a))}</span>${dashPill(a)}${a.confWrong?`<span class="swot-tile-alert">${a.confWrong} sure but wrong</span>`:""}</button>`;}
+function dashTile(row){const a=row.stats;return `<button class="swot-heat-tile ${a.band}${DASH.detail===row.id?" selected":""}" data-dash-act="detail" data-key="${esc(row.id)}" aria-label="${esc(SPACES[row.space].label+", "+row.subject+", "+row.label+", "+dashPercent(a.pct)+", "+dashBreakdown(a))}">${DASH.scope==="mixed"?`<span class="swot-tile-space">${SPACES[row.space].label}</span>`:""}<span class="swot-tile-label">${esc(row.label)}</span><strong>${dashPercent(a.pct)}</strong><span class="swot-tile-count">${esc(dashBreakdown(a))} · ${dashPercent(a.skipRate)} skip rate</span>${dashPill(a)}${a.confWrong?`<span class="swot-tile-alert">${a.confWrong} sure but wrong</span>`:""}</button>`;}
 function dashHeatGroup(subject,items,index){
   const key=JSON.stringify([DASH.scope,DASH.source,DASH.heatBy,subject]),limit=DASH.heatLimits[key]||12;
   const open=DASH.query||DASH.band!=="all"||(DASH.heatOpen[key]??(DASH.scope!=="mixed"||index===0));
@@ -2817,11 +2832,11 @@ function dashHeatGroup(subject,items,index){
 }
 function dashHeatmap(rows){
   const filtered=dashFilteredRows(rows),groups=new Map();for(const row of filtered){if(!groups.has(row.subject))groups.set(row.subject,[]);groups.get(row.subject).push(row);}
-  return `<section class="swot-panel swot-heatmap" id="swot-heatmap" aria-labelledby="swot-heatmap-title"><div class="swot-panel-heading"><div><h2 id="swot-heatmap-title">Your learning heatmap</h2><p>Choose a tile to understand it and plan your next session.</p></div><div class="seg swot-small-seg">${["topic","subject"].map(by=>`<button data-dash-act="heatby" data-value="${by}" aria-pressed="${DASH.heatBy===by}">By ${by}</button>`).join("")}</div></div><form class="swot-search" id="swot-search-form"><label class="sr-only" for="swot-topic-search">Find a subject or topic</label><input id="swot-topic-search" class="txt" type="search" value="${esc(DASH.query)}" placeholder="Find a subject or topic…"><button class="btn sm" type="submit">Find</button></form><div class="swot-heat-legend">${Object.entries(DASH_BANDS).map(([k,b])=>`<span><i class="${k}"></i>${b.label}</span>`).join("")}<span><i class="new"></i>No result / limited data</span></div>${DASH.band!=="all"?`<div class="swot-filter-note">Showing ${esc(DASH_BANDS[DASH.band]?.label||DASH.band)} <button class="linkbtn" data-dash-act="band" data-value="all">Show all</button></div>`:""}<div class="swot-heat-groups">${[...groups].map(([subject,items],i)=>dashHeatGroup(subject,items,i)).join("")||'<div class="swot-empty"><p>No topics match these filters.</p><button class="btn sm" data-dash-act="clear">Clear filters</button></div>'}</div><p class="swot-panel-foot">Bands require at least ${DASH_MIN} distinct answered questions. Accuracy uses answered questions. The breakdown counts skipped questions as unanswered when they have no answer for the selected basis. In Repeat practice, the breakdown uses the last repeat answer per question.</p></section>`;
+  return `<section class="swot-panel swot-heatmap" id="swot-heatmap" aria-labelledby="swot-heatmap-title"><div class="swot-panel-heading"><div><h2 id="swot-heatmap-title">Your learning heatmap</h2><p>Choose a tile to understand it and plan your next session.</p></div><div class="seg swot-small-seg">${["topic","subject"].map(by=>`<button data-dash-act="heatby" data-value="${by}" aria-pressed="${DASH.heatBy===by}">By ${by}</button>`).join("")}</div></div><form class="swot-search" id="swot-search-form"><label class="sr-only" for="swot-topic-search">Find a subject or topic</label><input id="swot-topic-search" class="txt" type="search" value="${esc(DASH.query)}" placeholder="Find a subject or topic…"><button class="btn sm" type="submit">Find</button></form><div class="swot-heat-legend">${Object.entries(DASH_BANDS).map(([k,b])=>`<span><i class="${k}"></i>${b.label}</span>`).join("")}<span><i class="new"></i>No result / limited data</span></div>${DASH.band!=="all"?`<div class="swot-filter-note">Showing ${esc(DASH_BANDS[DASH.band]?.label||DASH.band)} <button class="linkbtn" data-dash-act="band" data-value="all">Show all</button></div>`:""}<div class="swot-heat-groups">${[...groups].map(([subject,items],i)=>dashHeatGroup(subject,items,i)).join("")||'<div class="swot-empty"><p>No topics match these filters.</p><button class="btn sm" data-dash-act="clear">Clear filters</button></div>'}</div><p class="swot-panel-foot">Bands require at least ${DASH_MIN} distinct questions answered or skipped. Success rate is correct ÷ (correct + incorrect + skipped). Repeat rates use all recorded repeats. If older records lack skip order, the breakdown uses the last recorded answer.</p></section>`;
 }
 function dashTopicDetail(rows){
   const row=rows.find(r=>r.id===DASH.detail)||dashRows(dashQuestions(),DASH.mode,"topic").find(r=>r.id===DASH.detail);if(!row)return "";const a=row.stats;
-  return `<section class="swot-panel swot-focus" aria-labelledby="swot-focus-title"><div class="swot-panel-heading"><div><span class="ui-overline">Topic focus · ${SPACES[row.space].label}</span><h2 id="swot-focus-title">${esc(row.label)}</h2><p>${esc(row.subject)} · ${esc(dashBreakdown(a))}</p></div><button class="btn sm" data-dash-act="close-detail">Close</button></div><div class="swot-focus-stats"><span><strong>${dashPercent(a.pct)}</strong>${dashModeName()} accuracy</span><span><strong>${a.mistakes}</strong>Open mistakes</span><span><strong>${a.due}</strong>Due for review</span><span><strong>${a.confWrong}</strong>Sure but wrong</span></div><div class="row"><button class="btn pri" data-dash-act="practice" data-key="${esc(row.id)}">Practise this ${row.topic?"topic":"subject"} ${UI_ARROW}</button><button class="btn" data-dash-act="review-topic">${DASH.showQuestions?"Hide":"Review"} these questions</button>${dashPill(a)}</div>${DASH.showQuestions?`<div class="swot-review-list">${row.qs.map(q=>{const result=dashQuestionResult(q);return qCard(q,SPACES[q.space].label,result.pick||"",result.status);}).join("")}</div>`:""}</section>`;
+  return `<section class="swot-panel swot-focus" aria-labelledby="swot-focus-title"><div class="swot-panel-heading"><div><span class="ui-overline">Topic focus · ${SPACES[row.space].label}</span><h2 id="swot-focus-title">${esc(row.label)}</h2><p>${esc(row.subject)} · ${esc(dashBreakdown(a))}</p></div><button class="btn sm" data-dash-act="close-detail">Close</button></div><div class="swot-focus-stats"><span><strong>${dashPercent(a.pct)}</strong>${dashModeName()} success rate</span><span><strong>${a.mistakes}</strong>Open mistakes</span><span><strong>${a.due}</strong>Due for review</span><span><strong>${a.confWrong}</strong>Sure but wrong</span></div><div class="row"><button class="btn pri" data-dash-act="practice" data-key="${esc(row.id)}">Practise this ${row.topic?"topic":"subject"} ${UI_ARROW}</button><button class="btn" data-dash-act="review-topic">${DASH.showQuestions?"Hide":"Review"} these questions</button>${dashPill(a)}</div>${DASH.showQuestions?`<div class="swot-review-list">${row.qs.map(q=>{const result=dashQuestionResult(q);return qCard(q,SPACES[q.space].label,result.pick||"",result.status);}).join("")}</div>`:""}</section>`;
 }
 function dashTopicDialog(){
   let dialog=document.getElementById("swot-topic-dialog");
@@ -2846,7 +2861,7 @@ function dashNextActions(rows){
   const highest=risk.find(r=>r.stats.confWrong||r.stats.repeated||r.stats.due);
   add(highest,"Revisit a priority topic",highest?`${highest.stats.confWrong} confident errors · ${highest.stats.due} due reviews`:"");
   const opportunity=rows.filter(r=>r.stats.band==="opportunity").sort((a,b)=>b.stats.pct-a.stats.pct).find(r=>!used.has(r.id));
-  add(opportunity,"Build on a near-strength",opportunity?`${opportunity.stats.pct}% accuracy across ${opportunity.stats.observed} questions`:"");
+  add(opportunity,"Build on a near-strength",opportunity?`${opportunity.stats.pct}% success across ${opportunity.stats.observed} questions`:"");
   const fresh=rows.find(r=>!r.stats.visited&&!used.has(r.id));add(fresh,"Explore an untouched topic",fresh?`${fresh.stats.bank} questions waiting`:"");
   for(const row of risk)if(picked.length<3&&!used.has(row.id))add(row,"Choose a focused session",dashBreakdown(row.stats));
   return `<section class="swot-next" aria-labelledby="swot-next-title"><div class="ui-section-title"><h2 id="swot-next-title">Your next three moves</h2><span>Small sessions. Clear priorities.</span></div><div class="swot-action-grid">${picked.map((item,i)=>`<button class="swot-action" data-dash-act="detail" data-key="${esc(item.row.id)}"><span class="swot-action-index">0${i+1}</span><span><small>${item.title}</small><strong>${esc(item.row.label)}</strong><span>${esc(item.reason)} · ${SPACES[item.row.space].label}</span></span>${UI_ARROW}</button>`).join("")||'<p class="muted">Add a question set to start building your study priorities.</p>'}</div></section>`;
@@ -2854,11 +2869,11 @@ function dashNextActions(rows){
 function dashExtraPanels(qs,rows,a){
   const stale=rows.filter(r=>r.stats.last&&Math.floor((Date.now()-r.stats.last)/86400000)>=30).sort((x,y)=>x.stats.last-y.stats.last).slice(0,5);
   const types=[["factual","Factual"],["conceptual","Conceptual"],["analytical","Analytical"],["application","Application"]],tagged=qs.filter(q=>types.some(([type])=>type===q.question_type));
-  return `<div class="swot-bottom-grid"><section class="swot-panel"><h2>How you approach questions</h2><p class="swot-subtitle">Your accuracy by explicitly tagged question type.</p><div class="swot-type-rows">${types.map(([type,label])=>{const stats=dashStats(qs.filter(q=>q.question_type===type));return `<div><span>${label}<small>${stats.observed} distinct answered questions</small></span><i><b style="width:${stats.pct||0}%"></b></i><strong>${dashPercent(stats.pct)}</strong></div>`;}).join("")}</div><p class="swot-panel-foot">${qs.length-tagged.length} questions have no question_type tag. Types are not inferred from their text; source exams and current-affairs labels are kept separate.</p></section><section class="swot-panel"><h2>Not practised recently</h2><p class="swot-subtitle">Topics last touched 30+ days ago.</p><div class="swot-stale-list">${stale.map(row=>`<button data-dash-act="detail" data-key="${esc(row.id)}"><span><strong>${esc(row.label)}</strong><small>${esc(row.subject)} · ${dashPercent(row.stats.pct)} ${dashModeName().toLowerCase()}</small></span><b>${Math.floor((Date.now()-row.stats.last)/86400000)} days</b></button>`).join("")||'<p class="swot-empty-note">No previously practised topics are overdue by 30 days.</p>'}</div><p class="swot-panel-foot">${rows.filter(r=>!r.stats.last).length} topics have never been practised; they stay separate from this list.</p></section></div><section class="swot-panel swot-risk-panel"><div><h2>Signals worth a second look</h2><p>These current-state alerts can occur in any accuracy band.</p></div><div class="swot-risk-counts"><span><strong>${a.confWrong}</strong>Sure but wrong</span><span><strong>${a.repeated}</strong>Repeated mistakes still open</span><span><strong>${a.uncertain}</strong>Correct guesses / 50–50</span><span><strong>${a.nearClear}</strong>One confident revision day from clearing</span></div></section>`;
+  return `<div class="swot-bottom-grid"><section class="swot-panel"><h2>How you approach questions</h2><p class="swot-subtitle">Success and skip rates by question type.</p><div class="swot-type-rows">${types.map(([type,label])=>{const stats=dashStats(qs.filter(q=>q.question_type===type));return `<div><span>${label}<small>${dashAttemptCounts(stats)} · ${dashPercent(stats.skipRate)} skip rate</small></span><i><b style="width:${stats.pct||0}%"></b></i><strong>${dashPercent(stats.pct)}</strong></div>`;}).join("")}</div><p class="swot-panel-foot">${qs.length-tagged.length} questions have no question_type tag. Types are not inferred from their text; source exams and current-affairs labels are kept separate.</p></section><section class="swot-panel"><h2>Not practised recently</h2><p class="swot-subtitle">Topics last touched 30+ days ago.</p><div class="swot-stale-list">${stale.map(row=>`<button data-dash-act="detail" data-key="${esc(row.id)}"><span><strong>${esc(row.label)}</strong><small>${esc(row.subject)} · ${dashPercent(row.stats.pct)} ${dashModeName().toLowerCase()}</small></span><b>${Math.floor((Date.now()-row.stats.last)/86400000)} days</b></button>`).join("")||'<p class="swot-empty-note">No previously practised topics are overdue by 30 days.</p>'}</div><p class="swot-panel-foot">${rows.filter(r=>!r.stats.last).length} topics have never been practised; they stay separate from this list.</p></section></div><section class="swot-panel swot-risk-panel"><div><h2>Signals worth a second look</h2><p>These current-state alerts can occur in any SWOT band.</p></div><div class="swot-risk-counts"><span><strong>${a.confWrong}</strong>Sure but wrong</span><span><strong>${a.repeated}</strong>Repeated mistakes still open</span><span><strong>${a.uncertain}</strong>Correct guesses / 50–50</span><span><strong>${a.nearClear}</strong>One confident revision day from clearing</span></div></section>`;
 }
 function dashMixedTable(){
   if(DASH.scope!=="mixed")return "";
-  return `<section class="swot-panel"><div class="swot-panel-heading"><div><h2>Your section balance</h2><p>Compare your own question banks using the same accuracy basis.</p></div></div><div class="swot-comparison-wrap"><table class="swot-comparison"><thead><tr><th>Section</th><th>${dashModeName()} accuracy</th><th>Bank coverage</th><th>Open mistakes</th><th>Reviews due</th></tr></thead><tbody>${Object.entries(SPACES).map(([key,space])=>{const a=dashStats(dashQuestions(key,""));return `<tr><th><button class="linkbtn" data-dash-act="scope" data-value="${key}">${space.label}</button></th><td><strong>${dashPercent(a.pct)}</strong><small>${esc(dashBreakdown(a))}</small></td><td>${dashPercent(a.coverage)}<small>${a.answered}/${a.bank} answered</small></td><td>${a.mistakes}</td><td>${a.due}</td></tr>`;}).join("")}</tbody></table></div><p class="swot-panel-foot">Mixed counts each question within its own bank. Imports repeated across sections remain separate; raw exam marks are not combined.</p></section>`;
+  return `<section class="swot-panel"><div class="swot-panel-heading"><div><h2>Your section balance</h2><p>Compare your own question banks using the same attempt basis.</p></div></div><div class="swot-comparison-wrap"><table class="swot-comparison"><thead><tr><th>Section</th><th>${dashModeName()} success rate</th><th>Questions explored</th><th>Open mistakes</th><th>Reviews due</th></tr></thead><tbody>${Object.entries(SPACES).map(([key,space])=>{const a=dashStats(dashQuestions(key,""));return `<tr><th><button class="linkbtn" data-dash-act="scope" data-value="${key}">${space.label}</button></th><td><strong>${dashPercent(a.pct)}</strong><small>${esc(dashBreakdown(a))}</small></td><td>${dashPercent(a.coverage)}<small>${a.visited}/${a.bank} answered or skipped</small></td><td>${a.mistakes}</td><td>${a.due}</td></tr>`;}).join("")}</tbody></table></div><p class="swot-panel-foot">Mixed counts each question within its own bank. Imports repeated across sections remain separate; raw exam marks are not combined.</p></section>`;
 }
 /* Completed tests are append-only snapshots, separate from per-question progress. */
 const TEST_HISTORY_KEY=LOCAL_PREVIEW?"solo-test-history-preview-v1":"solo-test-history-v1";
@@ -2972,7 +2987,7 @@ function savedStaticTests(){
     if(packSpace(pack.id)!=="static"||![50,100].includes(pack.questions.length))continue;
     const results=pack.questions.map(q=>{
       const p=S.prog[pack.id+":"+q.no]||{};
-      if(p.a>0&&["c","w"].includes(p.l))return {ok:p.l==="c",skipped:false};
+      if(p.a>0&&["c","w"].includes(lastAnswer(p)))return {ok:lastAnswer(p)==="c",skipped:false};
       if(!p.a&&p.sk>0)return {ok:false,skipped:true};
       return null;
     });
@@ -3076,7 +3091,7 @@ document.addEventListener("focusout",event=>{const point=event.target.closest?.(
 document.addEventListener("scroll",event=>{if(!event.target.classList?.contains('swot-progress-scroll'))return;const tip=document.getElementById('swot-test-tooltip');if(tip)tip.hidden=true;},true);
 
 function dashMetrics(a,extra=false){
-  const metrics=extra?[[dashPercent(a.surePct),"Accuracy when sure",`${a.sureOk}/${a.sure} latest sure answers correct`],[a.avgTime===null?"—":a.avgTime+'<small>s</small>',"Recorded answer time",`${a.timed} timed attempts · all recorded practice`]]:[[dashPercent(a.pct),dashModeName()+" accuracy",`${a.ok}/${a.n} answered correctly · ${dashBreakdown(a)}`],[dashPercent(a.coverage),"Question-bank coverage",`${a.answered}/${a.bank} questions answered`],[a.mistakes,"Open mistakes","Wrong and skipped questions"],[a.due,"Reviews due",`${a.done} practised in revision today`]];
+  const metrics=extra?[[dashPercent(a.surePct),"Accuracy when sure",`${a.sureOk}/${a.sure} latest sure answers correct`],[a.avgTime===null?"—":a.avgTime+'<small>s</small>',"Recorded answer time",`${a.timed} timed attempts · all recorded practice`]]:[[dashPercent(a.pct),dashModeName()+" success rate",`${dashAttemptCounts(a)} · ${dashPercent(a.skipRate)} skip rate`],[dashPercent(a.coverage),"Questions explored",`${a.visited}/${a.bank} answered or skipped · all practice`],[a.mistakes,"Open mistakes","Wrong and skipped questions"],[a.due,"Reviews due",`${a.done} practised in revision today`]];
   return `<section class="swot-metrics${extra?' swot-metrics-extra':''}" aria-label="${extra?'Confidence and timing':'Learning statistics'}">${metrics.map(([value,label,note])=>`<div><span>${label}</span><strong>${value}</strong><small>${note}</small></div>`).join("")}</section>`;
 }
 function dashMoreInsights(qs,rows,a){
@@ -3085,7 +3100,7 @@ function dashMoreInsights(qs,rows,a){
 function viewSwot(){
   const qs=dashQuestions(),a=dashStats(qs),rows=dashRows(qs),subjects=dashSubjectRows(qs),topicRows=dashRows(qs,DASH.mode,"topic");
   const scopeLabel=DASH.scope==="mixed"?"All five sections":SPACES[DASH.scope].label;
-  return `<main class="swot-dash"><section class="swot-hero"><div><div class="ui-overline">Your learning, in focus <span class="ui-context-label">Your question bank</span></div><h1>SWOT analysis</h1><p>Know what’s working. See what deserves your next hour.</p></div><span class="swot-date">${new Date().toLocaleDateString("en-IN",{day:"numeric",month:"long",year:"numeric"})}</span></section><nav class="swot-scope-tabs" aria-label="Dashboard sections">${[["mixed","Mixed"],...Object.entries(SPACES).map(([key,s])=>[key,s.label])].map(([key,label])=>`<button data-dash-act="scope" data-value="${key}" aria-pressed="${DASH.scope===key}">${label}</button>`).join("")}</nav><section class="swot-controls" aria-label="Analysis controls"><div><span class="label">Accuracy basis</span><div class="seg">${[["first","First attempt"],["latest","Latest answer"],["repeat","Repeat practice"]].map(([key,label])=>`<button data-dash-act="mode" data-value="${key}" aria-pressed="${DASH.mode===key}">${label}</button>`).join("")}</div></div>${DASH.scope==="csat"?`<div><span class="label">CSAT source</span><div class="seg">${[["","All sources"],["CSE","CSE"],["CAPF","CAPF"],["untagged","Untagged"]].map(([key,label])=>`<button data-dash-act="source" data-value="${key}" aria-pressed="${DASH.source===key}">${label}</button>`).join("")}</div></div>`:`<p>${scopeLabel} · ${a.bank} imported questions<br><span>Choose the same basis for your SWOT, subject chart, and heatmap.</span></p>`}</section>${DASH.mode==="first"&&a.unknown?`<div class="swot-history-note">${a.unknown} earlier questions have no recorded first attempt. <button class="linkbtn" data-dash-act="mode" data-value="latest">View their latest answers</button></div>`:""}${dashMetrics(a)}${dashProgressChart()}<section aria-labelledby="swot-summary-title"><div class="ui-section-title"><h2 id="swot-summary-title">Your SWOT at a glance</h2><span>${DASH_MIN}+ distinct answered questions per classified ${DASH.heatBy}</span></div><div class="swot-summary-grid">${Object.entries(DASH_BANDS).map(([key,b])=>`<button class="swot-summary ${key}" data-dash-act="band" data-value="${key}" aria-pressed="${DASH.band===key}"><span><b>${b.label}</b><small>${b.rule}</small></span><strong>${rows.filter(r=>r.stats.band===key).length}<small>${DASH.heatBy}s</small></strong><span class="swot-summary-hint">${b.hint} ${UI_ARROW}</span></button>`).join("")}</div><div class="swot-evidence-note"><span>${rows.filter(r=>r.stats.band==="limited").length} with limited data · ${rows.filter(r=>["new","unrecorded"].includes(r.stats.band)).length} without results for this basis</span><button class="linkbtn" data-dash-act="band" data-value="all">Show every band</button></div></section>${dashNextActions(topicRows)}<div class="swot-visual-grid"><section class="swot-panel swot-profile"><h2>Your subject profile</h2><p class="swot-subtitle">Only your performance. ${dashModeName()} accuracy.</p><div class="swot-radar-wrap">${dashRadar(subjects)}</div><details class="swot-subject-values" open><summary>Subject values &amp; evidence</summary><div class="swot-subject-scroll" role="region" aria-label="Subject scores" tabindex="0">${subjects.map(s=>`<button data-dash-act="find-subject" data-value="${esc(s.name)}"><span>${esc(s.name)}<small>${esc(dashBreakdown(s.stats))}</small></span><strong>${dashPercent(s.stats.pct)}</strong></button>`).join("")}</div></details><p class="swot-panel-foot">Hover or tap a chart point for its score. The chart has one series: you. Values from fewer than ${DASH_MIN} distinct answered questions are provisional.</p></section>${dashHeatmap(rows)}</div>${dashMoreInsights(qs,topicRows,a)}<footer class="ui-footer"><span>Based on your recorded practice</span><span>Your saved questions and progress</span></footer></main>`;
+  return `<main class="swot-dash"><section class="swot-hero"><div><div class="ui-overline">Your learning, in focus <span class="ui-context-label">Your question bank</span></div><h1>SWOT analysis</h1><p>Know what’s working. See what deserves your next hour.</p></div><span class="swot-date">${new Date().toLocaleDateString("en-IN",{day:"numeric",month:"long",year:"numeric"})}</span></section><nav class="swot-scope-tabs" aria-label="Dashboard sections">${[["mixed","Mixed"],...Object.entries(SPACES).map(([key,s])=>[key,s.label])].map(([key,label])=>`<button data-dash-act="scope" data-value="${key}" aria-pressed="${DASH.scope===key}">${label}</button>`).join("")}</nav><section class="swot-controls" aria-label="Analysis controls"><div><span class="label">Attempt basis</span><div class="seg">${[["first","First attempt"],["latest","Latest attempt"],["repeat","Repeat practice"]].map(([key,label])=>`<button data-dash-act="mode" data-value="${key}" aria-pressed="${DASH.mode===key}">${label}</button>`).join("")}</div></div>${DASH.scope==="csat"?`<div><span class="label">CSAT source</span><div class="seg">${[["","All sources"],["CSE","CSE"],["CAPF","CAPF"],["untagged","Untagged"]].map(([key,label])=>`<button data-dash-act="source" data-value="${key}" aria-pressed="${DASH.source===key}">${label}</button>`).join("")}</div></div>`:`<p>${scopeLabel} · ${a.bank} imported questions<br><span>Success rate = correct ÷ (correct + incorrect + skipped).</span></p>`}</section>${DASH.mode==="first"&&a.unknown?`<div class="swot-history-note">${a.unknown} earlier questions have no recorded first attempt. <button class="linkbtn" data-dash-act="mode" data-value="latest">View their latest attempts</button></div>`:""}${dashMetrics(a)}${dashProgressChart()}<section aria-labelledby="swot-summary-title"><div class="ui-section-title"><h2 id="swot-summary-title">Your SWOT at a glance</h2><span>${DASH_MIN}+ distinct questions answered or skipped per classified ${DASH.heatBy}</span></div><div class="swot-summary-grid">${Object.entries(DASH_BANDS).map(([key,b])=>`<button class="swot-summary ${key}" data-dash-act="band" data-value="${key}" aria-pressed="${DASH.band===key}"><span><b>${b.label}</b><small>${b.rule}</small></span><strong>${rows.filter(r=>r.stats.band===key).length}<small>${DASH.heatBy}s</small></strong><span class="swot-summary-hint">${b.hint} ${UI_ARROW}</span></button>`).join("")}</div><div class="swot-evidence-note"><span>${rows.filter(r=>r.stats.band==="limited").length} with limited data · ${rows.filter(r=>["new","unrecorded"].includes(r.stats.band)).length} without results for this basis</span><button class="linkbtn" data-dash-act="band" data-value="all">Show every band</button></div></section>${dashNextActions(topicRows)}<div class="swot-visual-grid"><section class="swot-panel swot-profile"><h2>Your subject profile</h2><p class="swot-subtitle">Only your performance. ${dashModeName()} success rate.</p><div class="swot-radar-wrap">${dashRadar(subjects)}</div><details class="swot-subject-values" open><summary>Subject values &amp; evidence</summary><div class="swot-subject-scroll" role="region" aria-label="Subject scores" tabindex="0">${subjects.map(s=>`<button data-dash-act="find-subject" data-value="${esc(s.name)}"><span>${esc(s.name)}<small>${esc(dashBreakdown(s.stats))} · ${dashPercent(s.stats.skipRate)} skip rate</small></span><strong>${dashPercent(s.stats.pct)}</strong></button>`).join("")}</div></details><p class="swot-panel-foot">Hover or tap a chart point for its score. The chart has one series: you. Values from fewer than ${DASH_MIN} distinct questions answered or skipped are provisional.</p></section>${dashHeatmap(rows)}</div>${dashMoreInsights(qs,topicRows,a)}<footer class="ui-footer"><span>Based on your recorded practice</span><span>Your saved questions and progress</span></footer></main>`;
 }
 function openSwot(scope="mixed",heat=false){
   DASH.open=true;DASH.testSubject="";DASH.scope=scope;DASH.detail=null;DASH.showQuestions=false;DASH.band="all";DASH.source="";DASH.query="";render();
