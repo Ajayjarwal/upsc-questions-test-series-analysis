@@ -238,7 +238,7 @@ test('CSE compacts blank question lines without changing stored text or other sp
 });
 test('all spaces use ordered topic cards with correct counts and selections', () => {
   const run=app();
-  assert.equal(run(`Object.keys(SPACES).every(space=>{S.space=space;const items=[{...question,topic:'Early Medieval India'},{...question,no:2,topic:'Delhi Sultanate'},{...question,no:3,topic:'Bhakti Movement'},{...question,no:4,topic:'Delhi Sultanate'}];const g=groupBySubject(items),o={subjects:new Set(['Science']),topics:new Set(['Science›Bhakti Movement'])};const html=topicGroups(o,g,['Science']);return html.includes('topic-grid')&&(html.match(/class="topic-card"/g)||[]).length===3&&html.indexOf('Early Medieval India')<html.indexOf('Delhi Sultanate')&&html.indexOf('Delhi Sultanate')<html.indexOf('Bhakti Movement')&&html.includes('2 questions</span>')&&html.includes('aria-pressed="true" data-act="topic" data-v="Science›Bhakti Movement"')&&!html.includes('class="chip"')})`),true);
+  assert.equal(run(`Object.keys(SPACES).every(space=>{S.space=space;const items=[{...question,topic:'Early Medieval India'},{...question,no:2,topic:'Delhi Sultanate'},{...question,no:3,topic:'Bhakti Movement'},{...question,no:4,topic:'Delhi Sultanate'}];const g=groupBySubject(items),o={subjects:new Set(['Science']),topics:new Set(['Science›Bhakti Movement'])};const html=topicGroups(o,g,['Science']);return html.includes('topic-grid')&&(html.match(/class="topic-card"/g)||[]).length===3&&html.indexOf('Bhakti Movement')<html.indexOf('Delhi Sultanate')&&html.indexOf('Delhi Sultanate')<html.indexOf('Early Medieval India')&&html.includes('2 questions</span>')&&html.includes('aria-pressed="true" data-act="topic" data-v="Science›Bhakti Movement"')&&!html.includes('class="chip"')})`),true);
 });
 test('notebook overview counts open mistakes once per question and only in the active space', () => {
   const run=app();
@@ -382,4 +382,31 @@ test('Current Affairs exposes image upload only after checking and saves it only
   assert.equal(run('savedImages.length'),1);
   assert.equal(run('restored.simg[0].src'),'data:image/png;base64,YWJj');
   assert.equal(run('restored.qimg[0].src'),'images/question.png');
+});
+
+test('PDF export is confined to exam sections and applies selected topics and print options', () => {
+  const run=app();
+  assert.equal(run(`Object.keys(SPACES).every(space=>{
+    S.space=space;
+    const html=header();
+    const button=html.indexOf('data-act="pdf-export"');
+    return isExamSpace()?button>html.indexOf('data-v="import"')&&html.includes('aria-haspopup="dialog"'):button===-1;
+  })`),true);
+  assert.equal(run(String.raw`(()=>{
+    S.space='cse';
+    const bank=groupBySubject([
+      {...question,subject:'Science',topic:'Zoology',text:'Exclude this',no:1},
+      {...question,subject:'Science',topic:'Botany',text:'Include this',no:2,year:'2023',exp:'Details\n![Image](figure.png)',src:['Source A']},
+      {...question,subject:'Economy',topic:'Banking',text:'Also include this',no:3}
+    ]);
+    const state={step:2,bank,subjects:new Set(['Science','Economy']),topics:new Set(['Science›Botany','Economy›Banking'])};
+    const choices=exportChoices(state);
+    const html=buildExamPdf(selectedExportQuestions(state),{
+      ...defaultExportSettings(),orientation:'landscape',paper:'Letter',columns:'1',size:'12',theme:'navy',images:false,answers:false
+    },'CSE Question Bank');
+    return choices.map(row=>row.label).join(',')==='Banking,Botany,Zoology'
+      && html.includes('size:Letter landscape') && html.includes('main{columns:1') && html.includes('font:12pt')
+      && html.includes('<h3>Botany</h3>') && html.includes('Also include this') && html.includes('Source A') && html.includes('Details')
+      && !html.includes('Exclude this') && !html.includes('<img') && !html.includes('<strong>Answer:</strong>');
+  })()`),true);
 });

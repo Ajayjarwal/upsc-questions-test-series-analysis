@@ -915,7 +915,7 @@ function fmtQ(text){
   return out.join("");
 }
 function inline(s){return esc(s).replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>");}
-function fmtSol(text){
+function fmtSol(text,includeImages=true){
   const raw=String(text).replace(/\t/g,"    ").split(/\n/);
   const blocks=[];let stack=[],cur=null;
   const newList=()=>{cur={type:"list",items:[]};blocks.push(cur);stack=[];};
@@ -923,7 +923,7 @@ function fmtSol(text){
     if(!line.trim())continue;
     const indent=line.match(/^ */)[0].length,l=line.trim();
     const fm=l.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
-    if(fm){cur=null;stack=[];if(imgSafe(fm[2]))blocks.push({type:"img",src:fm[2],cap:fm[1]});continue;}
+    if(fm){cur=null;stack=[];if(includeImages&&imgSafe(fm[2]))blocks.push({type:"img",src:fm[2],cap:fm[1]});continue;}
     const bm=l.match(/^[-\u2022*]\s+(.*)$/);
     if(bm){
       if(!cur||cur.type!=="list")newList();
@@ -1303,7 +1303,7 @@ function header(){
   const open=openMistakes().length;
   const tabs=[["practice","Practice","quiz"],["notebook","Notebook","notebook"],["marks","Bookmarks","mark"],["import","Import","book"]];
   return `<header class="ui-header"><div class="ui-topbar"><div class="ui-brand"><button class="ui-menu-toggle" data-ui-menu="open" aria-label="Open navigation menu" aria-controls="ui-navigation-menu" aria-expanded="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div><button class="logo" data-act="home" aria-label="Solo Leveling, go to home">SOLO LEVELING</button><span class="ui-brand-caption"><span class="ui-active-space" aria-label="Current practice section">${DASH.open?"Dashboard":esc(spaceName())}</span></span></div></div><div class="ui-space-row ui-quote-only">${quoteCard()}</div><div class="hdr-r">${syncBadge()}${themeBtn()}</div></div>
-  <nav class="tabs ui-tabs" role="tablist" aria-label="Study tools">${tabs.map(([key,label,icon])=>`<a class="tab" role="tab" aria-selected="${S.tab===key}" href="${sectionHash(S.space,key)}" data-v="${key}" data-route>${icon?ic(icon):""}${label}${key==="notebook"&&open?`<span class="badge">${open}</span>`:""}</a>`).join("")}</nav></header>`;
+  <nav class="tabs ui-tabs${isExamSpace()?" has-export":""}" role="tablist" aria-label="Study tools">${tabs.map(([key,label,icon])=>`<a class="tab" role="tab" aria-selected="${S.tab===key}" href="${sectionHash(S.space,key)}" data-v="${key}" data-route>${icon?ic(icon):""}${label}${key==="notebook"&&open?`<span class="badge">${open}</span>`:""}</a>`).join("")}${isExamSpace()?'<button type="button" class="tab" data-act="pdf-export" aria-haspopup="dialog">'+ic("book")+'Export</button>':""}</nav></header>`;
 }
 
 const UI_MENU_DETAILS={
@@ -1466,11 +1466,159 @@ function viewHome(){
   <footer class="ui-footer"><span>Solo Leveling · A little better, every day</span><span>${storageStatus()}</span></footer></div>`;
 }
 
+/* ---------- Exam PDF export ---------- */
+const PDF_THEMES={
+  warm:["Warm","#8a4b28","#f4ece3"],navy:["Navy","#234b78","#edf2f8"],
+  forest:["Forest","#286048","#edf4ee"],mono:["Black & white","#111111","#f1f1f1"]
+};
+const compareLabels=(a,b)=>a.localeCompare(b,"en",{sensitivity:"base"});
+const defaultExportSettings=()=>({orientation:"portrait",columns:"2",paper:"A4",size:"11",theme:"warm",sort:"newest",group:true,images:true,answers:true,solutions:true});
+function exportChoices(state){
+  if(state.step===1)return [...state.bank].sort(([a],[b])=>compareLabels(a,b)).map(([subject,topics])=>({
+    key:subject,label:subject,count:[...topics.values()].reduce((n,questions)=>n+questions.length,0)
+  }));
+  return [...state.subjects].sort(compareLabels).flatMap(subject=>[...state.bank.get(subject)]
+    .sort(([a],[b])=>compareLabels(a,b)).map(([topic,questions])=>({key:topicKey(subject,topic),label:topic,subject,count:questions.length})));
+}
+function selectedExportQuestions(state){
+  return [...state.subjects].flatMap(subject=>[...state.bank.get(subject)].flatMap(([topic,questions])=>
+    state.topics.has(topicKey(subject,topic))?questions:[]));
+}
+function exportSettingsMarkup(settings){
+  const select=(key,label,choices)=>`<label class="field">${label}<select class="txt" data-pdf-setting="${key}">${choices.map(([value,name])=>`<option value="${value}" ${value===settings[key]?"selected":""}>${name}</option>`).join("")}</select></label>`;
+  const toggle=(key,label)=>`<label><input type="checkbox" data-pdf-setting="${key}" ${settings[key]?"checked":""}> ${label}</label>`;
+  return `<div class="pdf-export-options">
+    ${select("orientation","Page orientation",[["portrait","Portrait (vertical)"],["landscape","Landscape (horizontal)"]])}
+    ${select("columns","Page layout",[["1","One column"],["2","Two columns"]])}
+    ${select("paper","Paper size",[["A4","A4"],["Letter","Letter"]])}
+    ${select("size","Text size",[["10","10 pt — compact"],["11","11 pt — standard"],["12","12 pt — larger"]])}
+    ${select("theme","Colour theme",Object.entries(PDF_THEMES).map(([key,[name]])=>[key,name]))}
+    ${select("sort","Question order",[["newest","Newest year first"],["oldest","Oldest year first"],["title","Question text A–Z"]])}
+  </div><div class="pdf-export-toggles">
+    ${toggle("group","Group by subject and subtopic")}
+    ${toggle("images","Include images")}
+    ${toggle("answers","Include answer keys")}
+    ${toggle("solutions","Include explanations and sources")}
+  </div><p class="hint">Open the preview, then choose Save as PDF in your browser’s print dialog.</p>`;
+}
+function drawPdfExport(dialog,state){
+  const titles=["Select subjects","Select subtopics","PDF settings"];
+  const choices=state.step===3?[]:exportChoices(state);
+  const selected=state.step===1?state.subjects:state.topics;
+  const checklist=rows=>rows.map(row=>`<label class="pdf-export-choice"><input type="checkbox" name="pdf-choice" value="${esc(row.key)}" ${selected.has(row.key)?"checked":""}><span>${esc(row.label)} <small class="hint">(${row.count})</small></span></label>`).join("");
+  let content=state.step===3?exportSettingsMarkup(state.settings):"";
+  if(state.step<3){
+    const grouped=state.step===1?checklist(choices):[...state.subjects].sort(compareLabels).map(subject=>
+      `<fieldset><legend>${esc(subject)}</legend><div class="pdf-export-choices">${checklist(choices.filter(row=>row.subject===subject))}</div></fieldset>`).join("");
+    content=`<div class="row"><button class="linkbtn" data-pdf-act="all" ${choices.length?"":"disabled"}>Select all</button><button class="linkbtn" data-pdf-act="clear">Clear</button></div>
+      ${choices.length?`<div class="pdf-export-choices">${grouped}</div>`:"<p>Import questions into this section before exporting.</p>"}`;
+  }
+  dialog.innerHTML=`<header class="row sp"><div><p class="label">Export ${esc(spaceName())} · Step ${state.step} of 3</p><h2 id="pdf-export-title" tabindex="-1">${titles[state.step-1]}</h2></div>
+    <button class="btn sm" data-pdf-act="close">Close</button></header>
+    <div class="pdf-export-body">${content}<p data-pdf-error role="alert" hidden></p></div>
+    <footer class="row sp"><span class="hint" data-pdf-count aria-live="polite"></span><div class="row">
+      ${state.step>1?'<button class="btn" data-pdf-act="back">Back</button>':""}
+      <button class="btn pri" data-pdf-act="next">${state.step===3?"Preview &amp; save PDF":"Next"}</button>
+    </div></footer>`;
+  updatePdfExportCount(dialog,state);
+  dialog.querySelector("h2").focus();
+}
+function updatePdfExportCount(dialog,state){
+  const count=state.step===1?state.subjects.size:selectedExportQuestions(state).length;
+  const noun=state.step===1?"subject":"question";
+  dialog.querySelector("[data-pdf-count]").textContent=`${count} ${noun}${count===1?"":"s"} selected`;
+  dialog.querySelector('[data-pdf-act="next"]').disabled=!count;
+}
+function buildExamPdf(questions,settings,title,baseUrl){
+  const rows=[...questions].sort((a,b)=>{
+    const yearA=Number(a.year)||0,yearB=Number(b.year)||0;
+    return (settings.sort==="title"?compareLabels(a.text,b.text):settings.sort==="oldest"?yearA-yearB:yearB-yearA)||a.no-b.no;
+  });
+  const [,accent,soft]=PDF_THEMES[settings.theme];
+  let index=0;
+  const renderQuestion=q=>{
+    const sources=settings.solutions&&q.src?.length?`<p><strong>Sources:</strong> ${q.src.map(esc).join(" · ")}</p>`:"";
+    return `<article><h4>Question ${++index}${q.year?` · ${esc(q.year)}`:""}</h4>
+      ${fmtQ(q.text)}${settings.images?figs(normImgs(q.qimg)):""}
+      <ul class="pdf-options">${Object.entries(q.options).map(([letter,value])=>`<li><strong>${esc(letter)}.</strong> ${inline(value)}</li>`).join("")}</ul>
+      ${settings.answers?`<p><strong>Answer:</strong> ${esc(acceptedAnswers(q).join(" or "))}</p>`:""}
+      ${settings.solutions?`${fmtSol(q.exp||"",settings.images)}${settings.images?figs(normImgs(q.simg)):""}${q.sum?`<p><strong>Quick note:</strong> ${esc(q.sum)}</p>`:""}${sources}`:""}</article>`;
+  };
+  const content=settings.group?[...groupBySubject(rows)].sort(([a],[b])=>compareLabels(a,b)).map(([subject,topics])=>
+    `<h2>${esc(subject)}</h2>${[...topics].sort(([a],[b])=>compareLabels(a,b)).map(([topic,items])=>`<h3>${esc(topic)}</h3>${items.map(renderQuestion).join("")}`).join("")}`).join(""):rows.map(renderQuestion).join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${baseUrl?`<base href="${esc(baseUrl)}">`:""}
+    <style>@page{size:${settings.paper} ${settings.orientation};margin:12mm}
+    body{font:${settings.size}pt/1.45 system-ui,sans-serif;color:#222;margin:24px auto;padding:0 16px;max-width:${settings.orientation==="landscape"?1100:820}px;overflow-wrap:anywhere}
+    main{columns:${settings.columns};column-gap:8mm} h1{margin-bottom:4px}
+    h2,h3,h4{break-after:avoid;color:${accent};margin:6px 0} h2{background:${soft};padding:4px 8px}
+    article{break-inside:avoid;margin:0 0 12px;border-bottom:1px solid #ccc;padding:4px 0 8px}
+    p,ul{margin:5px 0} .pdf-options{list-style:none;padding:0} .qt{white-space:pre-wrap}
+    figure{margin:6px 0;break-inside:avoid} img{max-width:100%;max-height:95mm;object-fit:contain}
+    table{width:100%;border-collapse:collapse;table-layout:fixed} th,td{border:1px solid #aaa;padding:3px;vertical-align:top}
+    @media screen and (max-width:600px){main{columns:1}}
+    @media print{body{margin:0;padding:0;max-width:none;print-color-adjust:exact}header button{display:none}}
+    </style></head><body><header><button id="print-pdf">Print / Save as PDF</button><h1>${esc(title)}</h1><p>${rows.length} questions</p></header><main>${content.replaceAll(' loading="lazy"', "")}</main></body></html>`;
+}
+function openPdfExport(){
+  if(!isExamSpace()||DASH.open||!S.ready)return;
+  const state={step:1,bank:groupBySubject(S.qs),subjects:new Set(),topics:new Set(),settings:defaultExportSettings()};
+  const dialog=document.createElement("dialog");
+  dialog.className="pdf-export-dialog";
+  dialog.setAttribute("aria-labelledby","pdf-export-title");
+  dialog.addEventListener("close",()=>dialog.remove());
+  dialog.addEventListener("change",event=>{
+    const input=event.target,key=input.dataset.pdfSetting;
+    if(key){state.settings[key]=input.type==="checkbox"?input.checked:input.value;return;}
+    if(input.name!=="pdf-choice")return;
+    const selected=state.step===1?state.subjects:state.topics;
+    if(input.checked)selected.add(input.value);else selected.delete(input.value);
+    updatePdfExportCount(dialog,state);
+  });
+  dialog.addEventListener("click",event=>{
+    const action=event.target.closest("[data-pdf-act]")?.dataset.pdfAct;
+    if(!action)return;
+    if(action==="close"){dialog.close();return;}
+    if(action==="back")state.step--;
+    if(action==="all"||action==="clear"){
+      const selected=state.step===1?state.subjects:state.topics;
+      selected.clear();
+      if(action==="all")for(const {key} of exportChoices(state))selected.add(key);
+    }
+    if(action==="next"){
+      if(state.step===3){
+        const html=buildExamPdf(selectedExportQuestions(state),state.settings,spaceName()+" Question Bank",location.href);
+        const preview=window.open("","_blank");
+        if(!preview){
+          const error=dialog.querySelector("[data-pdf-error]");
+          error.textContent="Allow pop-ups for this site to open the PDF preview.";
+          error.hidden=false;
+          return;
+        }
+        preview.opener=null;
+        preview.document.open();
+        preview.document.write(html);
+        preview.document.close();
+        preview.document.getElementById("print-pdf").addEventListener("click",()=>preview.print());
+        return;
+      }
+      if(state.step===1){
+        const available=new Set([...state.subjects].flatMap(subject=>[...state.bank.get(subject).keys()].map(topic=>topicKey(subject,topic))));
+        for(const key of state.topics)if(!available.has(key))state.topics.delete(key);
+      }
+      state.step++;
+    }
+    drawPdfExport(dialog,state);
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  drawPdfExport(dialog,state);
+}
+
 function topicGroups(o,g,subjects){
   return subjects.filter(s=>o.subjects.has(s)&&g.has(s)).map(sub=>{
     const entries=[...g.get(sub)];
     if(S.view!=="smart"&&caTopicGroups(sub))for(const topic of Object.keys(caTopicGroups(sub)))if(!g.get(sub).has(topic))entries.push([topic,[]]);
-    if(caTopicGroups(sub))entries.sort(([a],[b])=>a.localeCompare(b));
+    entries.sort(([a],[b])=>compareLabels(a,b));
     const ks=entries.filter(([,list])=>list.length).map(([t])=>topicKey(sub,t)),all=ks.length&&ks.every(k=>o.topics.has(k)),tot=entries.reduce((a,[,list])=>a+list.length,0);
     return `<div class="tgrp"><div class="row sp"><strong>${esc(sub)} <small class="muted">${tot} question${tot===1?"":"s"}</small></strong><button class="linkbtn" data-act="topall" data-ks='${esc(JSON.stringify(ks))}'>${all?"Clear":"Select all"}</button></div><div class="topic-grid">${entries.map(([t,list])=>{
       const k=topicKey(sub,t),on=o.topics.has(k);
@@ -2280,6 +2428,7 @@ document.addEventListener("click",async e=>{
   const a=el.dataset.act,v=el.dataset.v,sel=S.view==="smart"?S.smart:S.sel;
   try{
   switch(a){
+    case "pdf-export":openPdfExport();break;
     case "solution-image":el.nextElementSibling.click();break;
     case "progress-review":DASH.open=false;S.tab='import';render();document.querySelector('.progress-recovery')?.setAttribute('open','');break;
     case "progress-export":saveFile('solo-answer-recovery.json',JSON.stringify({schema:'solo-answer-recovery/1',exported:new Date().toISOString(),changes:[...PROGRESS.conflicts.values()]},null,2));break;
@@ -2879,7 +3028,7 @@ render=function(){
   }
   document.documentElement.setAttribute("data-dashboard","true");
   document.documentElement.setAttribute("data-space",DASH.scope);document.documentElement.setAttribute("data-theme",S.theme);
-  const keep=window.scrollY;app.innerHTML=header().replace(/<nav class="tabs ui-tabs"[\s\S]*?<\/nav>/,'<div class="swot-header-caption"><span>Dashboard / Learning analysis</span><span>Your learning dashboard</span></div>')+progressRecoveryCard()+viewSwot();window.scrollTo(0,keep);
+  const keep=window.scrollY;app.innerHTML=header().replace(/<nav class="tabs ui-tabs[^"]*"[\s\S]*?<\/nav>/,'<div class="swot-header-caption"><span>Dashboard / Learning analysis</span><span>Your learning dashboard</span></div>')+progressRecoveryCard()+viewSwot();window.scrollTo(0,keep);
 };
 document.addEventListener("submit",event=>{if(event.target.id!=="swot-search-form")return;event.preventDefault();DASH.query=document.getElementById("swot-topic-search").value;DASH.detail=null;render();document.getElementById("swot-heatmap")?.scrollIntoView({block:"start"});});
 document.addEventListener("toggle",event=>{const key=event.target.dataset?.dashGroup;if(key)DASH.heatOpen[key]=event.target.open;if(event.target.classList?.contains("swot-more-insights"))DASH.insightsOpen=event.target.open;},true);
