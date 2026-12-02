@@ -130,3 +130,39 @@ test('sign-out removes any topic drawer before rendering the login screen',()=>{
   assert.equal(run('DASH.detail'),null);
   assert.ok(nodes.get('app').innerHTML.includes('aemail'));
 });
+
+test('heatmap shows the full bank, with skipped-only questions inside unanswered',()=>{
+  const {run}=fixture();
+  const result=JSON.parse(run(`JSON.stringify((()=>{
+    const qs=Array.from({length:5},(_,i)=>({uid:'q:'+i,subject:'Polity',topic:'Rights',space:'static'}));
+    S.prog={
+      'q:0':{a:1,l:'c',first:{ok:true}},
+      'q:1':{a:1,l:'w',first:{ok:false}},
+      'q:2':{sk:1,first:{skipped:true}},
+      'q:3':{a:1,l:'c'}
+    };
+    const first=dashStats(qs,'first');
+    const latest=dashStats(qs,'latest');
+    const skipped=dashStats([qs[2]],'first');
+    const untouched=dashStats([qs[4]],'first');
+    return {first:dashBreakdown(first),latest:dashBreakdown(latest),pct:first.pct,
+      skipLabel:dashEvidence(skipped),untouchedLabel:dashEvidence(untouched)};
+  })())`));
+  assert.equal(result.first,'5 questions · 1 correct · 1 incorrect · 2 unanswered (1 skipped) · 1 history unavailable');
+  assert.equal(result.latest,'5 questions · 2 correct · 1 incorrect · 2 unanswered (1 skipped)');
+  assert.equal(result.pct,50);
+  assert.equal(result.skipLabel,'Skipped only');
+  assert.equal(result.untouchedLabel,'Not attempted yet');
+});
+
+test('repeat breakdown counts distinct questions while accuracy counts repeated answers',()=>{
+  const {run}=fixture();
+  const result=JSON.parse(run(`JSON.stringify((()=>{
+    const qs=[{uid:'a'},{uid:'b'},{uid:'c'}];
+    S.prog={a:{a:4,l:'w',repeat:{a:3,c:2,sk:1}},b:{sk:2,repeat:{a:0,c:0,sk:1}},c:{a:1,l:'c',first:{ok:true}}};
+    const stats=dashStats(qs,'repeat');
+    return {text:dashBreakdown(stats),pct:stats.pct};
+  })())`));
+  assert.equal(result.text,'3 questions · 0 correct · 1 incorrect · 2 unanswered (1 skipped) · 1 also skipped on another attempt');
+  assert.equal(result.pct,67);
+});
