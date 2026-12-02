@@ -405,7 +405,7 @@ test('PDF export is confined to exam sections and applies selected topics and pr
       ...defaultExportSettings(),orientation:'landscape',paper:'Letter',columns:'1',size:'12',theme:'navy',images:false,answers:false
     },'CSE Question Bank');
     return choices.map(row=>row.label).join(',')==='Banking,Botany,Zoology'
-      && html.includes('size:Letter landscape') && html.includes('main{columns:1') && html.includes('font:12pt')
+      && html.includes('size:Letter landscape') && html.includes('.pdf-flow{columns:1') && html.includes('font:12pt')
       && html.includes('<h3>Botany</h3>') && html.includes('Also include this') && html.includes('Source A') && html.includes('Details')
       && !html.includes('Exclude this') && !html.includes('<img') && !html.includes('<strong>Answer:</strong>');
   })()`),true);
