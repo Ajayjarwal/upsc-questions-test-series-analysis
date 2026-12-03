@@ -65,7 +65,7 @@ test('marks reset for new attempts and never enter saved backups', () => {
 });
 test('marking daily revision questions does not count as reviewing or skipping', () => {
   const run=app();
-  assert.equal(run(`(()=>{S.packs[0].questions.push({...question,no:2});rebuild();S.prog={'old:1':{a:1,w:1,m:1,l:'w',t:1},'old:2':{a:1,w:1,m:1,l:'w',t:1}};const before=JSON.stringify(S.prog);startDailyReview();markForReview();finishQuiz();return before===JSON.stringify(S.prog)&&dailyPlan().done===0&&dailyPlan().items.length===2&&S.quiz.uids.every(u=>S.quiz.res[u].deferred)})()`),true);
+  assert.equal(run(`(()=>{S.packs[0].questions.push({...question,no:2});rebuild();S.prog={'old:1':{a:1,w:1,m:1,l:'w',t:1},'old:2':{a:1,w:1,m:1,l:'w',t:1}};const before=JSON.stringify(S.prog);startDailyReview();markForReview();finishQuiz();return before===JSON.stringify(S.prog)&&dailyPlan().done===0&&dailyPlan().items.length===2&&!S.quiz})()`),true);
 });
 test('failed replacement save preserves original questions and retry input', async () => {
   const run=app();
@@ -153,9 +153,18 @@ test('ending daily revision early leaves unchecked questions and progress untouc
   const run=app();
   assert.equal(run(`(()=>{S.packs=[{id:'old',questions:[question,{...question,no:2}]}];rebuild();S.prog={'old:1':{a:1,c:0,w:1,sk:0,m:1,t:1,l:'w'},'old:2':{a:1,c:0,w:1,sk:0,m:1,t:1,l:'w'}};startDailyReview();doPick('A');doCheck();const untouched=JSON.stringify(S.prog['old:2']);finishQuiz();return JSON.stringify(S.prog['old:2'])===untouched&&dailyPlan().items.length===1&&dailyPlan().done===1&&S.quiz.res['old:2'].deferred})()`),true);
 });
-test('daily explicit skip is processed today and becomes eligible tomorrow', () => {
+test('a daily skip counts only after a question is checked', () => {
   const run=app();
-  assert.equal(run(`(()=>{S.prog={'old:1':{a:1,c:0,w:1,sk:0,m:1,t:1,l:'w'}};startDailyReview();doSkip();const p=S.prog['old:1'];return p.dr===dayKey()&&dailyPlan().done===1&&!dailyReason(p)&&!!dailyReason(p,addDays(dayKey(),1))})()`),true);
+  assert.equal(run(`(()=>{
+    S.packs[0].questions.push({...question,no:2});rebuild();
+    S.prog={'old:1':{a:1,w:1,m:1,t:1,l:'w'},'old:2':{a:1,w:1,m:1,t:1,l:'w'}};
+    startDailyReview();
+    const uid=S.quiz.uids[0];doSkip();
+    if(dailyPlan().done!==0||S.prog[uid].sk)return false;
+    doPick('A');doCheck();finishQuiz();
+    const p=S.prog[uid];
+    return p.dr===dayKey()&&p.sk===1&&dailyPlan().done===2&&!!dailyReason(p,addDays(dayKey(),1));
+  })()`),true);
 });
 test('daily queue is isolated by space, keeps dates in backups and does not reveal keys', () => {
   const run=app();
@@ -393,4 +402,42 @@ test('PDF title uses the subject and DPSP questions appear before Fundamental Ri
   assert.match(html, /<h1>Polity<\/h1>/);
   assert.match(html, /<h2>DPSP<\/h2>[\s\S]*DPSP prompt[\s\S]*<h2>Fundamental Rights<\/h2>[\s\S]*Rights prompt/);
   assert.doesNotMatch(html, /<h2>Polity<\/h2>|Question Bank/);
+});
+
+test('zero-answer Practice and Exam sessions leave existing progress and the notebook untouched',()=>{
+  const run=app();
+  assert.equal(run(`['practice','exam'].every(mode=>{
+    const old={a:1,l:'c',c:1,sk:0};
+    S.prog={'old:1':old};
+    startQuiz(['old:1'],{mode});doSkip();
+    if(!finishModal(S.quiz,mode==='exam').includes('Discard session'))return false;
+    finishQuiz();
+    return !S.quiz&&JSON.stringify(S.prog)===JSON.stringify({'old:1':{a:1,l:'c',c:1,sk:0}})&&openMistakes().length===0&&saveSet.size===0;
+  })`),true);
+});
+test('confidence review keeps correct and incorrect tagged results and supports filtered navigation',()=>{
+  const run=app();
+  assert.equal(run(`(()=>{
+    S.packs[0].questions.push({...question,no:2},{...question,no:3});rebuild();
+    startQuiz(S.qs.map(q=>q.uid),{mode:'exam'});
+    const Q=S.quiz;
+    Q.ans={'old:1':'A','old:2':'B','old:3':'B'};
+    Q.cf={'old:1':'s','old:2':'g','old:3':'s'};
+    finishQuiz();
+    Q.reviewConfidence='s';Q.rv=0;
+    const before=viewReview();
+    if(!before.includes('data-act="rcf"')||!before.includes('>Correct<')||before.includes('data-act="rgoto" data-v="1"'))return false;
+    if(!stepReview(Q,1)||Q.rv!==2||!viewReview().includes('>Wrong<'))return false;
+    S.tr={pid:'old',f:'bad',confidence:'s'};
+    return trList().list.map(q=>q.no).join(',')==='3'&&viewTest().includes('data-act="trcf"');
+  })()`),true);
+});
+test('imported question text, options and solutions render italic markup while escaping other tags',()=>{
+  const run=app();
+  assert.equal(run(`(()=>{
+    const parsed=parseImport(JSON.stringify([{subject:'Science',question:'Which *species* is **bold**? <img src=x>',options:{A:'_Species A_',B:'B'},answer:'A',explanation:'See <i>the description</i>.'}]));
+    if(parsed.questions.length!==1)return false;
+    const q=parsed.questions[0],prompt=fmtQ(q.text);
+    return prompt.includes('<em>species</em>')&&prompt.includes('<strong>bold</strong>')&&prompt.includes('&lt;img src=x&gt;')&&reviewOptions(q).includes('<em>Species A</em>')&&solution(q).includes('<em>the description</em>');
+  })()`),true);
 });

@@ -622,8 +622,8 @@ function resumeQuiz(id){
   const quiz=structuredClone(row.quiz);quiz.slots=quiz.slots||Object.fromEntries(quiz.uids.map((uid,i)=>[uid,i]));
   if(quiz.kind==='Daily revision'&&!quiz.done){
     const remaining=Math.max(0,DUE_CAP-dailyPlan().done),completed=quiz.uids.filter(uid=>quiz.res[uid]&&!quiz.res[uid].deferred),waiting=quiz.uids.filter(uid=>!completed.includes(uid)&&S.prog[uid]?.dr!==dayKey()).slice(0,remaining);
-    if(!waiting.length){toast('Today’s revision queue is complete. This draft is kept for another day.');render();return;}
-    quiz.uids=[...completed,...waiting];quiz.i=completed.length;
+    if(!waiting.length&&!completed.some(uid=>quiz.res[uid]?.pendingSkip)){toast('Today’s revision queue is complete. This draft is kept for another day.');render();return;}
+    quiz.uids=[...completed,...waiting];quiz.i=waiting.length?completed.length:Math.max(0,completed.length-1);
   }
   claimQuiz(id);DASH.open=false;S.quiz=quiz;S.quiz.t0=Date.now();S.quiz.resumeClock=Date.now();S.quiz.elapsedBase=S.quiz.elapsedActive||0;S.quiz.i=Math.max(0,Math.min(S.quiz.uids.length-1,S.quiz.i||0));S.tab='practice';
   if(S.quiz.submitting)finishQuiz();
@@ -932,18 +932,31 @@ function fmtQ(text){
   const flushT=()=>{
     if(!tbl.length)return;
     if(tbl.length<2){buf.push(...tbl.map(r=>r.raw));tbl=[];return;}
-    const rows=tbl.filter(r=>!isSep(r.c)),hasSep=tbl.some(r=>isSep(r.c)),n=Math.max(...rows.map(r=>r.c.length));
+    const rows=tbl.filter(r=>!isSep(r.c));if(!rows.length){buf.push(...tbl.map(r=>r.raw));tbl=[];return;}
+    const hasSep=tbl.some(r=>isSep(r.c)),n=Math.max(...rows.map(r=>r.c.length));
     const head=hasSep||/^(list|column|sr|s\.?\s?no|pair|name|item)/i.test(rows[0].c.join(" "));
     const tr=(r,tag)=>"<tr>"+Array.from({length:n},(_,i)=>`<${tag}>${inline(r.c[i]||"")}</${tag}>`).join("")+"</tr>";
-    if(buf.length){out.push(`<div class="qt">${esc(buf.join("\n"))}</div>`);buf=[];}
+    if(buf.length){out.push(`<div class="qt">${inline(buf.join("\n"))}</div>`);buf=[];}
     out.push(`<div class="qtbl"><table>${head?`<thead>${tr(rows[0],"th")}</thead><tbody>${rows.slice(1).map(r=>tr(r,"td")).join("")}</tbody>`:`<tbody>${rows.map(r=>tr(r,"td")).join("")}</tbody>`}</table></div>`);tbl=[];
   };
   for(const l of lines){const c=cells(l);if(c&&c.length>=2&&(c.length>=2)){tbl.push({c,raw:l});}else{flushT();buf.push(l);}}
   flushT();
-  if(buf.length)out.push(`<div class="qt">${esc(buf.join("\n"))}</div>`);
+  if(buf.length)out.push(`<div class="qt">${inline(buf.join("\n"))}</div>`);
   return out.join("");
 }
-function inline(s){return esc(s).replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>");}
+function inline(value,renderText=esc){
+  const text=String(value);
+  const emphasis=/(\*{1,3})([^\s*](?:[^\n]*?[^\s*])?)\1(?!\*)|(?<![\p{L}\p{N}_])_([^\s_](?:[^\n_]*[^\s_])?)_(?![\p{L}\p{N}_])|<(i|em)>([^\n]*?)<\/\4>/giu;
+  let html="",end=0;
+  for(const match of text.matchAll(emphasis)){
+    const [token,stars,starText,underscoreText,,htmlText]=match;
+    html+=renderText(text.slice(end,match.index));
+    const content=renderText(starText??underscoreText??htmlText);
+    html+=stars?.length===3?`<strong><em>${content}</em></strong>`:stars?.length===2?`<strong>${content}</strong>`:`<em>${content}</em>`;
+    end=match.index+token.length;
+  }
+  return html+renderText(text.slice(end));
+}
 function fmtSol(text,includeImages=true){
   const raw=String(text).replace(/\t/g,"    ").split(/\n/);
   const blocks=[];let stack=[],cur=null;
@@ -984,7 +997,7 @@ function solution(q){
   const keyNote=answerKeyNote(q);
   if(!q.exp&&!q.sum&&!(q.simg||[]).length)return keyNote;
   const links=q.src.map(u=>/^https?:\/\/\S+/.test(u)?`<a href="${esc(u.split(/\s+/)[0])}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>`:`<span class="muted">${esc(u)}</span>`).join("");
-  return `${keyNote}<div class="sol"><span class="label">Solution</span>${fmtSol(q.exp)}${figs(q.simg)}${q.sum?`<div class="quick"><b>Quick note:</b> ${esc(q.sum)}</div>`:""}${q.src.length?`<details class="src"><summary>Sources</summary><div>${links}</div></details>`:""}</div>`;
+  return `${keyNote}<div class="sol"><span class="label">Solution</span>${fmtSol(q.exp)}${figs(q.simg)}${q.sum?`<div class="quick"><b>Quick note:</b> ${inline(q.sum)}</div>`:""}${q.src.length?`<details class="src"><summary>Sources</summary><div>${links}</div></details>`:""}</div>`;
 }
 const bmBtn=uid=>{const on=!!(S.prog[uid]&&S.prog[uid].b);return `<button class="bm" data-act="bm" data-v="${esc(uid)}" aria-pressed="${on}">${ic("mark")}${on?"Bookmarked":"Bookmark"}</button>`;};
 
@@ -1098,10 +1111,10 @@ function searchResult(row){
   const {q,direct,fields,terms,excerpt}=row,pack=S.packs.find(p=>p.id===q.packId);
   return `<article class="search-result"><div class="row sp"><div class="qmeta"><span class="tag">${esc(q.subject)}</span><span class="tag plain">${esc(q.topic)}</span>${q.year?`<span class="tag plain">${esc(q.year)}</span>`:""}${sourceExamBadge(q)}</div><span class="tag${direct?"":" plain"}">${direct?"Keyword match":"Related topic"}</span></div>
     <p class="match-note">${esc(pack?.title||"Imported set")} · Q${q.no} · Found in ${esc(fields.join(" + ").toLowerCase())}</p>
-    <h3>${searchHighlight(questionDisplayText(q.text),terms)}</h3>
-    ${excerpt?`<p class="search-excerpt"><strong>Solution excerpt</strong><br>${searchHighlight(searchExcerpt(excerpt,terms),terms)}</p>`:""}
+    <h3>${inline(questionDisplayText(q.text),part=>searchHighlight(part,terms))}</h3>
+    ${excerpt?`<p class="search-excerpt"><strong>Solution excerpt</strong><br>${inline(searchExcerpt(excerpt,terms),part=>searchHighlight(part,terms))}</p>`:""}
     ${!direct?`<p class="match-note">Related terms found: ${esc(terms.join(", "))}</p>`:""}
-    <details class="search-answer"><summary>View options, answer &amp; full solution</summary><div class="search-answer-body">${figs(q.qimg)}${Object.entries(q.options).map(([key,value])=>`<p><strong>${esc(key)}.</strong> ${searchHighlight(value,terms)}</p>`).join("")}<p class="gold">Accepted answer: ${esc(acceptedAnswers(q).join(" or "))}</p>${solution(q)||`<p class="hint">No solution was included in this import.</p>`}</div></details></article>`;
+    <details class="search-answer"><summary>View options, answer &amp; full solution</summary><div class="search-answer-body">${figs(q.qimg)}${Object.entries(q.options).map(([key,value])=>`<p><strong>${esc(key)}.</strong> ${inline(value,part=>searchHighlight(part,terms))}</p>`).join("")}<p class="gold">Accepted answer: ${esc(acceptedAnswers(q).join(" or "))}</p>${solution(q)||`<p class="hint">No solution was included in this import.</p>`}</div></details></article>`;
 }
 function viewQuestionSearch(){
   const {query,related,page}=activeSearch(),csat=S.space==="csat",examples=csat?["Comprehension","Percentages","Time and work","Logical reasoning"]:["Federalism","Religion","Monetary policy","Biodiversity"],rows=searchQuestions(query,related),exact=rows.filter(r=>r.direct).length,relatedCount=rows.length-exact;
@@ -1543,7 +1556,7 @@ function buildExamPdf(questions,settings,baseUrl){
       ${fmtQ(q.text)}</div>${settings.images?figs(normImgs(q.qimg)):""}
       <ol class="pdf-options">${Object.entries(q.options).map(([letter,value])=>`<li><strong>${esc(letter)}.</strong> <span>${inline(value)}</span></li>`).join("")}</ol>
       ${settings.answers?`<p class="pdf-answer"><strong>Answer:</strong> ${esc(acceptedAnswers(q).join(" or "))}</p>`:""}
-      ${explanation?`<div class="pdf-solution"><h5>Explanation</h5>${fmtSol(q.exp||"",settings.images)}${settings.images?figs(normImgs(q.simg)):""}${q.sum?`<p><strong>Quick note:</strong> ${esc(q.sum)}</p>`:""}${sources}</div>`:""}</article>`;
+      ${explanation?`<div class="pdf-solution"><h5>Explanation</h5>${fmtSol(q.exp||"",settings.images)}${settings.images?figs(normImgs(q.simg)):""}${q.sum?`<p><strong>Quick note:</strong> ${inline(q.sum)}</p>`:""}${sources}</div>`:""}</article>`;
   };
   const title=[...new Set(rows.map(q=>q.subject))].sort(compareLabels).join(" · ");
   const topics=new Map();
@@ -1742,21 +1755,38 @@ function palette(Q){
   <button class="btn sm review-jump" data-act="reviewmarked" ${marked?"":"disabled"}>Go to marked (${marked})</button><p class="hint">Review marks last for this attempt.</p>
   <button class="btn full" data-act="finish">${exam?"Submit now":"End session"}</button></aside>`;
 }
-function reviewPalette(Q){
+function reviewConfidenceButtons(selected,action){
+  return `<div class="field"><span class="label">Confidence</span><div class="chips" role="group" aria-label="Filter by confidence">${[["", "All confidence levels"],...Object.entries(CONF)].map(([key,label])=>`<button class="pbtn" aria-pressed="${(selected||"")===key}" data-act="${action}" data-v="${key}">${label}</button>`).join("")}</div></div>`;
+}
+function reviewIndices(Q){
+  return Q.uids.map((_,index)=>index).filter(index=>{
+    const result=Q.res[Q.uids[index]];
+    return !Q.reviewConfidence||(!result.skipped&&result.cf===Q.reviewConfidence);
+  });
+}
+function stepReview(Q,delta){
+  const indices=reviewIndices(Q),next=indices[indices.indexOf(Q.rv)+delta];
+  if(next===undefined)return false;
+  Q.rv=next;render();window.scrollTo(0,0);return true;
+}
+function reviewPalette(Q,indices){
   return `<aside class="card pal"><div><strong>Question palette · Review</strong></div>
-  <div class="pgrid">${Q.uids.map((u,k)=>{const r=Q.res[u],st=r.skipped?"":r.ok?"ok":"bad";return `<button class="pn ${st}${Q.marked?.[u]?" marked":""}${k===Q.rv?" cur":""}" data-act="rgoto" data-v="${k}" aria-label="Question ${k+1}${Q.marked?.[u]?", marked for review":""}" ${k===Q.rv?'aria-current="true"':""}>${k+1}${paletteMark(Q,u)}</button>`;}).join("")}</div>
+  ${reviewConfidenceButtons(Q.reviewConfidence,"rcf")}
+  <div class="pgrid">${indices.map(k=>{const u=Q.uids[k],r=Q.res[u],st=r.skipped?"":r.ok?"ok":"bad";return `<button class="pn ${st}${Q.marked?.[u]?" marked":""}${k===Q.rv?" cur":""}" data-act="rgoto" data-v="${k}" aria-label="Question ${k+1}${Q.marked?.[u]?", marked for review":""}" ${k===Q.rv?'aria-current="true"':""}>${k+1}${paletteMark(Q,u)}</button>`;}).join("")}</div>
   <div class="plegend"><span><i class="cur"></i>Current</span><span><i class="ok"></i>Correct</span><span><i class="bad"></i>Incorrect</span><span><i class="un"></i>Skipped</span><span><i class="review-key"></i>Marked for review</span></div>
   ${markedCount(Q)?`<button class="btn sm review-jump" data-act="reviewmarked">Go to marked (${markedCount(Q)})</button>`:""}
   <button class="btn pri full" data-act="rback">Back to summary</button></aside>`;
 }
 function viewReview(){
-  const Q=S.quiz,uid=Q.uids[Q.rv],q=S.byUid.get(uid),r=Q.res[uid],pick=r.pick||"",last=Q.rv===Q.uids.length-1;
+  const Q=S.quiz,indices=reviewIndices(Q),pal=reviewPalette(Q,indices);
+  if(!indices.length)return `<div class="qlayout"><section class="card"><p class="muted">No questions match this confidence level.</p></section>${pal}</div>`;
+  const uid=Q.uids[Q.rv],q=S.byUid.get(uid),r=Q.res[uid],pick=r.pick||"",position=indices.indexOf(Q.rv)+1,last=position===indices.length;
   const opts=reviewOptions(q,pick);
   const verdict=r.skipped?`<p class="note skip">Not answered</p>`:r.ok?`<p class="note">Correct</p>`:`<p class="note bad">Wrong</p>`;
-  return `<div class="qlayout"><section class="card"><div class="qhead"><button class="btn sm" data-act="rback">Back to summary</button><div class="bar" aria-hidden="true"><b style="width:${Math.round((Q.rv+1)/Q.uids.length*100)}%"></b></div><span class="muted">${Q.rv+1} / ${Q.uids.length}</span></div>
+  return `<div class="qlayout"><section class="card"><div class="qhead"><button class="btn sm" data-act="rback">Back to summary</button><div class="bar" aria-hidden="true"><b style="width:${Math.round(position/indices.length*100)}%"></b></div><span class="muted">${position} / ${indices.length}</span></div>
   <div class="qmeta"><span class="tag">Q${Q.rv+1}</span><span class="tag plain">${esc(q.subject)}</span><span class="tag plain">${esc(q.topic)}</span>${q.year?`<span class="tag plain">${esc(q.year)}</span>`:""}${sourceExamBadge(q)}${Q.marked?.[uid]?`<span class="tag review-tag">Marked for review</span>`:""}<span style="margin-left:auto">${bmBtn(q.uid)}</span></div>
   <div class="qtext">${fmtQ(q.text)}</div>${figs(q.qimg)}<div class="opts">${opts}</div>${verdict}${r.skipped?"":cfShow(r.cf)}${reasoningNote(r.reason)}${solution(q)}
-  <div class="row">${Q.rv>0?`<button class="btn" data-act="rprev">Previous</button>`:""}${last?`<button class="btn pri" data-act="rback">Back to summary</button>`:`<button class="btn pri" data-act="rnext">Next</button>`}<span class="hint">Review mode · arrow keys move between questions</span></div></section>${reviewPalette(Q)}</div>`;
+  <div class="row">${position>1?`<button class="btn" data-act="rprev">Previous</button>`:""}${last?`<button class="btn pri" data-act="rback">Back to summary</button>`:`<button class="btn pri" data-act="rnext">Next</button>`}<span class="hint">Review mode · arrow keys move between questions</span></div></section>${pal}</div>`;
 }
 
 function viewQuiz(){
@@ -1769,7 +1799,7 @@ function viewQuiz(){
     let cls="opt",flag="";
     if(locked){if(isAcceptedAnswer(q,L)){cls+=" right";flag="Correct";}else if(L===cur){cls+=" wrong";flag="Your answer";}}
     else if(cur===L)cls+=" sel";
-    return `<button class="${cls}" data-act="pick" data-v="${esc(L)}" role="radio" aria-checked="${cur===L}" ${locked?"disabled":""}><span class="dot">${esc(L)}</span><span class="txt">${esc(q.options[L])}</span>${flag?`<span class="flag">${flag}</span>`:""}</button>`;
+    return `<button class="${cls}" data-act="pick" data-v="${esc(L)}" role="radio" aria-checked="${cur===L}" ${locked?"disabled":""}><span class="dot">${esc(L)}</span><span class="txt">${inline(q.options[L])}</span>${flag?`<span class="flag">${flag}</span>`:""}</button>`;
   }).join("");
   const tmx=r&&r.tm?` \u00b7 ${r.tm}s${r.slow?" (slow, aim under 72s)":""}`:"",cfx=r&&r.cf?` \u00b7 ${CONF[r.cf]}`:"";
   const verdict=!locked?"":r.ok?`<p class="note">Correct.${r.cleared?" Cleared from your Notebook.":r.wasM?` Correct on ${r.days} of ${CLEAR_DAYS} days to clear it.`:""}${cfx}${tmx}</p>`:`<p class="note bad">Wrong. Added to your Notebook.${r.cf==="s"?" You were sure, so it is high priority.":cfx}${tmx}</p>`;
@@ -1792,7 +1822,7 @@ function viewQuiz(){
   ${Q.kind==="Daily revision"?`<p class="hint">Daily revision · ${esc(dailyReason(S.prog[uid])?.label||"Review in progress")}</p>`:""}
   <div class="qtext">${fmtQ(q.text)}</div>${figs(q.qimg)}
   <div class="opts" role="radiogroup" aria-label="Answer options">${opts}</div>
-  ${r&&r.skipped&&!exam?`<p class="note bad">Skipped. Added to your Notebook. You can still answer it.</p>`:""}
+  ${r&&r.skipped&&!exam?`<p class="note bad">Skipped. You can still answer it.</p>`:""}
   ${cfRow}${!locked&&cur?`<div class="field"><label class="label" for="reasoning">Your reasoning (optional)</label><textarea id="reasoning" maxlength="2000" style="min-height:90px;font:inherit" placeholder="Why this option? Which options did you eliminate, and why?">${esc(Q.rn[uid]||"")}</textarea><p class="hint">Write a short explanation before revealing the solution. This note is not graded.</p></div>`:""}
   ${verdict}${locked?reasoningNote(r.reason):""}${whyRow}${locked?solution(q):""}
   </section>${palette(Q)}</div><div class="qbar"><span class="muted">${left}</span><div class="row">${nav}</div></div>${S.confirmFin?finishModal(Q,exam):""}${S.confirmExit?exitModal(Q):""}`;
@@ -1805,15 +1835,15 @@ function whyChips(uid){
   return `<div class="cfrow"><span class="label">Why did you miss it?</span><div class="chips">${Object.keys(WHY).map(k=>`<button class="pbtn" aria-pressed="${cur===k}" data-act="why" data-v="${k}" data-u="${esc(uid)}">${WHY[k]}</button>`).join("")}</div></div>`;
 }
 function exitModal(Q){
-  const message=QUIZ_DRAFTS.error?"This browser could not save a resumable draft. Exiting will lose unchecked answers.":Q?.mode==="exam"?"Your picks are saved as a draft on this browser. You can resume later; they are graded only when you submit.":"Checked answers are kept. This attempt is saved on this browser so you can resume it later.";
+  const message=Q&&!answeredCount(Q)?"This session will be discarded.":QUIZ_DRAFTS.error?"This browser could not save a resumable draft. Exiting will lose unchecked answers.":Q?.mode==="exam"?"Your picks are saved as a draft on this browser. You can resume later; they are graded only when you submit.":"Checked answers are kept. This attempt is saved on this browser so you can resume it later.";
   return `<div class="mback" role="dialog" aria-modal="true" aria-labelledby="xt"><div class="modal"><h2 id="xt">Are you sure you want to exit?</h2><p class="muted">${message}</p><div class="row"><button class="btn" data-act="exitno">Keep going</button><button class="btn pri" data-act="exitok">Yes, exit</button></div></div></div>`;
 }
 function finishModal(Q,exam){
   const n=Q.uids.length,a=answeredCount(Q),u=n-a,marked=markedCount(Q);
   return `<div class="mback" role="dialog" aria-modal="true" aria-labelledby="mt"><div class="modal"><h2 id="mt">${exam?"Submit your test?":"End this session?"}</h2>
-  <p class="muted">You have answered <strong>${a}</strong> of ${n} question${n===1?"":"s"}${u?` and <strong>${u}</strong> ${u===1?"is":"are"} unanswered`:""}.${u?(Q.kind==="Daily revision"?" Unchecked questions stay in your daily queue for later.":" Unanswered questions are marked as skipped and added to your Notebook."):""}${exam?" You cannot change your answers after submitting.":""}</p>
+  <p class="muted">You have answered <strong>${a}</strong> of ${n} question${n===1?"":"s"}${u?` and <strong>${u}</strong> ${u===1?"is":"are"} unanswered`:""}.${!a?" This session will be discarded.":u?(Q.kind==="Daily revision"?" Unchecked questions stay in your daily queue for later.":" Unanswered questions are marked as skipped and added to your Notebook."):""}${exam?" You cannot change your answers after submitting.":""}</p>
   ${marked?`<p class="review-notice">${marked} question${marked===1?" is":"s are"} still marked for review.</p>`:""}
-  <div class="row"><button class="btn" data-act="finishno">Go back</button>${marked?`<button class="btn review-jump" data-act="reviewmarked">Review marked (${marked})</button>`:""}<button class="btn pri" data-act="finishok">${exam?"Yes, submit":"Yes, end session"}</button></div></div></div>`;
+  <div class="row"><button class="btn" data-act="finishno">Go back</button>${marked?`<button class="btn review-jump" data-act="reviewmarked">Review marked (${marked})</button>`:""}<button class="btn pri" data-act="finishok">${!a?"Discard session":exam?"Yes, submit":"Yes, end session"}</button></div></div></div>`;
 }
 function fmtTime(ms){const s=Math.round(ms/1000);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
 function guessBlock(R,score){
@@ -1891,24 +1921,24 @@ function reviewOptions(q,pick=""){
   return `<div class="review-options" role="list" aria-label="Answer review">${Object.keys(q.options).map(L=>{
     const right=isAcceptedAnswer(q,L),wrong=!right&&L===pick;
     const label=right?"Correct answer":wrong?`Your answer <span aria-hidden="true">✕</span>`:"";
-    return `<div class="review-option${right?" right":wrong?" wrong":""}" role="listitem"><span class="review-letter">${esc(L)}</span><span class="review-text">${esc(q.options[L])}</span>${label?`<span class="review-flag">${label}</span>`:""}</div>`;
+    return `<div class="review-option${right?" right":wrong?" wrong":""}" role="listitem"><span class="review-letter">${esc(L)}</span><span class="review-text">${inline(q.options[L])}</span>${label?`<span class="review-flag">${label}</span>`:""}</div>`;
   }).join("")}</div>`;
 }
 function qCard(q,extra,pickArg,status){
   const p=S.prog[q.uid]||{},pick=pickArg!==undefined&&pickArg!==null?pickArg:(p.x||"");
   const chip=status==="ok"?`<span class="chip2 ok">Correct</span>`:status==="bad"?`<span class="chip2 bad">Incorrect</span>`:status==="skip"?`<span class="chip2 skip">Skipped</span>`:status==="untouched"?`<span class="chip2 skip">Untouched</span>`:status==="no-attempt"?`<span class="chip2 skip">No attempt in this view</span>`:status==="unknown"?`<span class="chip2 skip">History unavailable</span>`:"";
-  return `<details class="mq"><summary><span class="muted">Q${q.no}</span>${chip}<span class="q">${esc(questionDisplayText(q.text))}</span></summary><div class="body">${figs(q.qimg)}${reviewOptions(q,pick)}${reasoningNote(p.rn)}${solution(q)}<div class="row sp"><span class="muted" style="font-size:13px">${extra||""}</span>${bmBtn(q.uid)}</div></div></details>`;
+  return `<details class="mq"><summary><span class="muted">Q${q.no}</span>${chip}<span class="q">${inline(questionDisplayText(q.text))}</span></summary><div class="body">${figs(q.qimg)}${reviewOptions(q,pick)}${reasoningNote(p.rn)}${solution(q)}<div class="row sp"><span class="muted" style="font-size:13px">${extra||""}</span>${bmBtn(q.uid)}</div></div></details>`;
 }
 function nbQuestion(q){
   const p=S.prog[q.uid]||{},picked=p.x;
   const ls=questionDisplayText(q.text).split("\n"),first=ls[0],rest=ls.slice(1).join("\n").trim();
-  return `<details class="nbq"><summary><div class="qmeta"><span class="tag">Q${q.no}</span><span class="mut">${esc(q.subject)}</span>${q.year?`<span class="chip2">${esc(q.year)}</span>`:""}${sourceExamBadge(q)}<span class="chip2">${esc(q.topic)}</span><span class="chip2 ${picked?"bad":"skip"}">${picked?"Incorrect":"Skipped"}</span>${picked?`<span class="chip2">You picked (${esc(picked.toLowerCase())})</span>`:""}${picked&&p.cf==="s"?`<span class="chip2 bad">Confident wrong</span>`:""}<span class="chip2 gold">${PRI[priority(q)]}</span><span class="rt">${bmBtn(q.uid)}<span class="caret" aria-hidden="true">▾</span></span></div><p class="qtext">${esc(first)}</p>${rest?`<p class="qtext dots">\u2026</p>`:""}</summary>
+  return `<details class="nbq"><summary><div class="qmeta"><span class="tag">Q${q.no}</span><span class="mut">${esc(q.subject)}</span>${q.year?`<span class="chip2">${esc(q.year)}</span>`:""}${sourceExamBadge(q)}<span class="chip2">${esc(q.topic)}</span><span class="chip2 ${picked?"bad":"skip"}">${picked?"Incorrect":"Skipped"}</span>${picked?`<span class="chip2">You picked (${esc(picked.toLowerCase())})</span>`:""}${picked&&p.cf==="s"?`<span class="chip2 bad">Confident wrong</span>`:""}<span class="chip2 gold">${PRI[priority(q)]}</span><span class="rt">${bmBtn(q.uid)}<span class="caret" aria-hidden="true">▾</span></span></div><p class="qtext">${inline(first)}</p>${rest?`<p class="qtext dots">\u2026</p>`:""}</summary>
   <div class="nbbody">${rest?`<div class="qtext">${fmtQ(rest)}</div>`:""}${figs(q.qimg)}${reviewOptions(q,picked)}
   ${picked?cfShow(p.cf)+whyChips(q.uid):""}${reasoningNote(p.rn)}${solution(q)}<span class="muted" style="font-size:13px">Missed ${p.w||0}x · skipped ${p.sk||0}x · right ${p.c||0}x · clears after ${CLEAR_DAYS-(p.cd||[]).length} more day${CLEAR_DAYS-(p.cd||[]).length===1?"":"s"} of confident correct answers</span>${moveBlock(q)}</div></details>`;
 }
 function bmQuestion(q){
   const ls=questionDisplayText(q.text).split("\n"),first=ls[0],rest=ls.slice(1).join("\n").trim();
-  return `<details class="nbq"><summary><div class="qmeta"><span class="tag">Q${q.no}</span><span class="mut">${esc(q.subject)}</span>${q.year?`<span class="chip2">${esc(q.year)}</span>`:""}${sourceExamBadge(q)}<span class="chip2">${esc(q.topic)}</span><span class="rt">${bmBtn(q.uid)}<span class="caret" aria-hidden="true">▾</span></span></div><p class="qtext">${esc(first)}</p>${rest?`<p class="qtext dots">\u2026</p>`:""}</summary>
+  return `<details class="nbq"><summary><div class="qmeta"><span class="tag">Q${q.no}</span><span class="mut">${esc(q.subject)}</span>${q.year?`<span class="chip2">${esc(q.year)}</span>`:""}${sourceExamBadge(q)}<span class="chip2">${esc(q.topic)}</span><span class="rt">${bmBtn(q.uid)}<span class="caret" aria-hidden="true">▾</span></span></div><p class="qtext">${inline(first)}</p>${rest?`<p class="qtext dots">\u2026</p>`:""}</summary>
   <div class="nbbody">${rest?`<div class="qtext">${fmtQ(rest)}</div>`:""}${figs(q.qimg)}${reviewOptions(q)}
   ${solution(q)}</div></details>`;
 }
@@ -1944,19 +1974,23 @@ async function doMove(uid,sj,tp){
 const stOf=q=>{const p=S.prog[q.uid];return p&&p.a?(lastAnswer(p)==="c"?"ok":"bad"):(p&&p.sk?"skip":"new");};
 function trList(){
   const T=S.tr||{},all=T.year?pyqYearQuestions(T.year):S.qs.filter(q=>q.packId===T.pid).sort((a,b)=>a.no-b.no),f=T.f||"all";
-  return {all,list:f==="all"?all:all.filter(q=>stOf(q)===f),f};
+  const confident=T.confidence?all.filter(q=>S.prog[q.uid]?.a>0&&S.prog[q.uid]?.cf===T.confidence):all;
+  return {all,list:f==="all"?confident:confident.filter(q=>stOf(q)===f),f,confident};
 }
 function viewTest(){
   const T=S.tr||{},pk=T.year?(pyqYearQuestions(T.year).length?{title:spaceName()+" PYQs · "+pyqYearLabel(T.year)}:null):S.packs.find(p=>p.id===T.pid);
   if(!pk)return `<section class="card"><h2>Test not found</h2><div><button class="btn" data-act="home">Back to Practice</button></div></section>`;
-  const {all,list,f}=trList();
+  const {all,list,f,confident}=trList();
   const cnt={ok:0,bad:0,skip:0,"new":0};all.forEach(q=>cnt[stOf(q)]++);
-  const chips=[["all","All",all.length],["bad","Incorrect",cnt.bad],["skip","Skipped",cnt.skip],["ok","Correct",cnt.ok],["new","Not attempted",cnt["new"]]];
+  const filtered={ok:0,bad:0,skip:0,new:0};
+  confident.forEach(q=>filtered[stOf(q)]++);
+  const chips=[["all","All",confident.length],["bad","Incorrect",filtered.bad],["skip","Skipped",filtered.skip],["ok","Correct",filtered.ok],["new","Not attempted",filtered.new]];
   const i=Math.max(0,Math.min(T.i||0,list.length-1));T.i=i;
+  const numbers=T.year?new Map(all.map((q,index)=>[q.uid,index+1])):null;
   const filt=`<div class="chips">${chips.map(([k,l,n])=>`<button class="pbtn" aria-pressed="${f===k}" data-act="trf" data-v="${k}">${l} ${n}</button>`).join("")}</div>`;
   const att=cnt.ok+cnt.bad,acc=att?Math.round(cnt.ok/att*100):0;
-  const pal=`<aside class="card pal"><div><strong>Question palette \u00b7 Review</strong><div class="muted" style="font-size:13px;margin-top:4px">${esc(pk.title)}</div><div class="muted" style="font-size:13px">${att} of ${all.length} attempted \u00b7 ${acc}% accuracy</div></div>${filt}
-  <div class="pgrid">${list.map((x,k)=>{const st=stOf(x);return `<button class="pn ${st==="new"?"":st}${k===i?" cur":""}" data-act="tgoto" data-v="${k}" aria-label="Question ${T.year?k+1:x.no}" ${k===i?'aria-current="true"':""}>${T.year?k+1:x.no}</button>`;}).join("")}</div>
+  const pal=`<aside class="card pal"><div><strong>Question palette \u00b7 Review</strong><div class="muted" style="font-size:13px;margin-top:4px">${esc(pk.title)}</div><div class="muted" style="font-size:13px">${att} of ${all.length} attempted \u00b7 ${acc}% accuracy</div></div>${reviewConfidenceButtons(T.confidence,"trcf")}${filt}
+  <div class="pgrid">${list.map((x,k)=>{const st=stOf(x);return `<button class="pn ${st==="new"?"":st}${k===i?" cur":""}" data-act="tgoto" data-v="${k}" aria-label="Question ${numbers?.get(x.uid)??x.no}" ${k===i?'aria-current="true"':""}>${numbers?.get(x.uid)??x.no}</button>`;}).join("")}</div>
   <div class="plegend"><span><i class="cur"></i>Current</span><span><i class="ok"></i>Correct</span><span><i class="bad"></i>Incorrect</span><span><i class="skip"></i>Skipped</span><span><i class="un"></i>Not attempted</span></div>
   <button class="btn pri full" data-act="home">Back to Practice</button></aside>`;
   if(!list.length)return `<div class="qlayout"><section class="card"><div class="qhead"><button class="btn sm" data-act="home">Back to Practice</button></div><p class="muted">No questions in this filter.</p></section>${pal}</div>`;
@@ -2069,7 +2103,7 @@ function findSimilar(r){
   return out;
 }
 function dupCard(d,i){
-  const side=(q,lab)=>`<div class="dside"><span class="label">${lab}</span><span class="tag plain" style="align-self:flex-start">${esc(q.subject)} › ${esc(q.topic)}</span><div class="dq">${fmtQ(q.text)}</div><ul class="dopts">${Object.keys(q.options).map(L=>`<li class="${isAcceptedAnswer(q,L)?"right":""}"><b>${esc(L)}</b> ${esc(q.options[L])}${isAcceptedAnswer(q,L)?" ✓":""}</li>`).join("")}</ul></div>`;
+  const side=(q,lab)=>`<div class="dside"><span class="label">${lab}</span><span class="tag plain" style="align-self:flex-start">${esc(q.subject)} › ${esc(q.topic)}</span><div class="dq">${fmtQ(q.text)}</div><ul class="dopts">${Object.keys(q.options).map(L=>`<li class="${isAcceptedAnswer(q,L)?"right":""}"><b>${esc(L)}</b> ${inline(q.options[L])}${isAcceptedAnswer(q,L)?" ✓":""}</li>`).join("")}</ul></div>`;
   return `<div class="dup"><div class="row sp"><strong>New Q${d.newQ.no} looks similar</strong><span class="muted">${Math.round(d.score*100)}% match</span></div><div class="dcols">${side(d.old,"Already in your bank")}${side(d.newQ,"New in this file")}</div>
   <div class="seg">${[["old","Keep existing"],["new","Keep new"],["both","Keep both"]].map(([k,l])=>`<button aria-pressed="${d.choice===k}" data-act="dup" data-i="${i}" data-v="${k}">${l}</button>`).join("")}</div></div>`;
 }
@@ -2385,6 +2419,7 @@ function doCheck(){
   const tmS=(Q.tm[uid]||0)/1000,cf=Q.cf[uid]||"";
   const reason=Q.rn[uid]||"",out=recordAnswer(uid,L,{cf,tm:tmS,reason});
   Q.res[uid]={pick:L,reason,attemptType:out.attemptType,ok:out.ok,cleared:out.cleared,wasM:out.wasM,days:out.days,slow:out.slow,cf,tm:Math.round(tmS),skipped:false};
+  for(const u of Q.uids)recordPracticeSkip(Q,u);
   if(out.cleared)toast("Cleared from your Notebook");
   render();
 }
@@ -2401,7 +2436,7 @@ function goToMarked(){
   const from=Q.done?(Q.rv??-1):Q.i;
   for(let step=1;step<=Q.uids.length;step++){
     const i=(from+step)%Q.uids.length;if(!Q.marked[Q.uids[i]])continue;
-    if(Q.done){Q.rv=i;render();window.scrollTo(0,0);}else goTo(i);
+    if(Q.done){Q.reviewConfidence="";Q.rv=i;render();window.scrollTo(0,0);}else goTo(i);
     return;
   }
 }
@@ -2409,11 +2444,28 @@ function doSkip(){
   const Q=S.quiz;if(!Q||!ownsQuiz(Q,true)||Q.done)return;
   const uid=Q.uids[Q.i];if(!canDailyReview(uid))return;
   if(Q.mode==="exam"){delete Q.ans[uid];Q.skp[uid]=1;if(Q.i<Q.uids.length-1)goTo(Q.i+1);else render();return;}
-  if(!Q.res[uid]){const attemptType=recordSkip(uid);Q.res[uid]={skipped:true,ok:false,attemptType,reason:Q.rn[uid]||""};}
+  if(!Q.res[uid]){
+    Q.res[uid]={skipped:true,ok:false,pendingSkip:true,reason:Q.rn[uid]||""};
+    if(answeredCount(Q))recordPracticeSkip(Q,uid);
+  }
   if(Q.i<Q.uids.length-1)goTo(Q.i+1);else{S.confirmFin=true;render();}
+}
+function recordPracticeSkip(Q,uid){
+  const result=Q.res[uid];
+  if(result?.pendingSkip&&canDailyReview(uid)){
+    result.attemptType=recordSkip(uid);
+    delete result.pendingSkip;
+  }
 }
 function finishQuiz(){
   const Q=S.quiz;if(!Q||!ownsQuiz(Q,true)||Q.done)return;
+  if(!answeredCount(Q)){
+    discardQuizDraft(Q.id);
+    S.quiz=null;S.confirmFin=false;S.tab="practice";S.view="home";
+    render();window.scrollTo(0,0);
+    toast("Session discarded. No answers were recorded.");
+    return;
+  }
   tickQ();
   Q.submitting=true;saveQuizSession();
   for(const u of Q.uids){
@@ -2421,7 +2473,11 @@ function finishQuiz(){
       const pick=Q.ans[u];
       if(pick){const tmS=(Q.tm[u]||0)/1000,cf=Q.cf[u]||"";const reason=Q.rn[u]||"",o=recordAnswer(u,pick,{cf,tm:tmS,reason});Q.res[u]={pick,reason,attemptType:o.attemptType,ok:o.ok,cleared:o.cleared,wasM:o.wasM,days:o.days,slow:o.slow,cf,tm:Math.round(tmS),skipped:false};}
       else{const attemptType=recordSkip(u);Q.res[u]={skipped:true,ok:false,attemptType,reason:Q.rn[u]||""};}
-    }else if(!Q.res[u]&&Q.kind==="Daily revision"){Q.res[u]={skipped:true,ok:false,deferred:true};}
+    }else if(Q.res[u]){
+      recordPracticeSkip(Q,u);
+      if(Q.res[u].pendingSkip)Q.res[u].deferred=true;
+    }
+    else if(Q.kind==="Daily revision"){Q.res[u]={skipped:true,ok:false,deferred:true};}
     else if(!Q.res[u]){const attemptType=recordSkip(u);Q.res[u]={skipped:true,ok:false,attemptType,reason:Q.rn[u]||""};}
     saveQuizSession();
   }
@@ -2544,6 +2600,7 @@ document.addEventListener("click",async e=>{
     case "yearattempt":attemptPyqYear(v);break;
     case "yearreview":reviewPyqYear(v);break;
     case "testopen":S.tr={pid:v,f:"all",i:0};S.view="tr";S.tab="practice";S.quiz=null;render();window.scrollTo(0,0);break;
+    case "trcf":if(S.tr){S.tr.confidence=v;S.tr.i=0;render();window.scrollTo(0,0);}break;
     case "trf":if(S.tr){S.tr.f=v;S.tr.i=0;render();window.scrollTo(0,0);}break;
     case "tgoto":if(S.tr){S.tr.i=Number(v);render();window.scrollTo(0,0);}break;
     case "tprev":if(S.tr){S.tr.i=Math.max(0,(S.tr.i||0)-1);render();window.scrollTo(0,0);}break;
@@ -2576,7 +2633,7 @@ document.addEventListener("click",async e=>{
     case "bm":{const q=S.byUid.get(v);if(!q)break;const p=getP(v);p.b=p.b?0:1;queueSave(q.packId);render();break;}
     case "exit":{const Q0=S.quiz;if(Q0&&!Q0.done){S.confirmExit=true;render();break;}S.confirmExit=false;flushInBackground();S.quiz=null;S.tab="practice";S.view="home";render();window.scrollTo(0,0);break;}
     case "exitno":ROUTES.pending=null;S.confirmExit=false;render();break;
-    case "exitok":{S.confirmExit=false;flushInBackground();S.quiz=null;S.tab="practice";S.view="home";const pending=ROUTES.pending;ROUTES.pending=null;if(pending)goToRoute(pending);else{render();window.scrollTo(0,0);}break;}
+    case "exitok":{if(S.quiz&&!answeredCount(S.quiz))discardQuizDraft(S.quiz.id);S.confirmExit=false;flushInBackground();S.quiz=null;S.tab="practice";S.view="home";const pending=ROUTES.pending;ROUTES.pending=null;if(pending)goToRoute(pending);else{render();window.scrollTo(0,0);}break;}
     case "exit_unused":S.quiz=null;S.tab="practice";S.view="home";render();window.scrollTo(0,0);break;
     case "redo":{const Q=S.quiz;startQuiz(shuffle(Q.uids.filter(u=>!Q.res[u].ok)),{mode:Q.mode,kind:"Redo",label:Q.label});break;}
     case "nbsub":S.nb.subject=v||"";render();window.scrollTo(0,0);break;
@@ -2597,10 +2654,11 @@ document.addEventListener("click",async e=>{
     case "impadd":await applyImport(false);break;
     case "impattempt":await applyImport(true);break;
     case "home":DASH.open=false;flushInBackground();S.quiz=null;S.tab="practice";S.view="home";render();window.scrollTo(0,0);break;
-    case "review":S.quiz.rv=0;render();window.scrollTo(0,0);break;
+    case "review":S.quiz.reviewConfidence="";S.quiz.rv=0;render();window.scrollTo(0,0);break;
+    case "rcf":{const Q=S.quiz;Q.reviewConfidence=v;Q.rv=reviewIndices(Q)[0]??-1;render();window.scrollTo(0,0);break;}
     case "rgoto":S.quiz.rv=Number(v);render();window.scrollTo(0,0);break;
-    case "rprev":if(S.quiz.rv>0){S.quiz.rv--;render();window.scrollTo(0,0);}break;
-    case "rnext":if(S.quiz.rv<S.quiz.uids.length-1){S.quiz.rv++;render();window.scrollTo(0,0);}break;
+    case "rprev":stepReview(S.quiz,-1);break;
+    case "rnext":stepReview(S.quiz,1);break;
     case "rback":S.quiz.rv=null;render();window.scrollTo(0,0);break;
     case "zoom":{let lb=document.getElementById("lb");if(!lb){lb=document.createElement("div");lb.id="lb";lb.addEventListener("click",()=>lb.classList.remove("on"));document.body.appendChild(lb);}lb.innerHTML=`<img src="${esc(v)}" alt="">`;lb.classList.add("on");break;}
     case "bkdl":{const ok=saveFile("recall-desk-backup-"+new Date().toISOString().slice(0,10)+".json",buildBackup());toast(ok?"Backup downloaded":"Download blocked here. Use Copy backup.");break;}
@@ -2647,8 +2705,8 @@ document.addEventListener("keydown",e=>{
   }
   if(Q&&Q.done&&Q.rv!=null&&S.tab==="practice"){
     const t=(e.target&&e.target.tagName)||"";if(t==="TEXTAREA"||t==="INPUT"||t==="SELECT")return;
-    if(e.key==="ArrowLeft"&&Q.rv>0){Q.rv--;render();e.preventDefault();}
-    else if(e.key==="ArrowRight"&&Q.rv<Q.uids.length-1){Q.rv++;render();e.preventDefault();}
+    if(e.key==="ArrowLeft"&&stepReview(Q,-1))e.preventDefault();
+    else if(e.key==="ArrowRight"&&stepReview(Q,1))e.preventDefault();
     return;
   }
   if(!Q||Q.done||S.tab!=="practice")return;
@@ -3027,7 +3085,7 @@ function completedStaticPaperId(uids){
 function saveCompletedTest(Q){
   if(!Q?.done||(Q.space||S.space)!=="static"||Q.progressSaved||![50,100].includes(Q.uids.length)||Q.kind==="Daily revision")return false;
   const results=Q.uids.map(uid=>Q.res[uid]);
-  if(results.some(r=>!r||r.deferred))return false;
+  if(results.some(r=>!r||r.deferred)||results.every(r=>r.skipped))return false;
   const correct=results.filter(r=>r.ok&&!r.skipped).length,skipped=results.filter(r=>r.skipped).length,incorrect=results.length-correct-skipped;
   const questions=S.space==="static"?S.byUid:new Map(dashQuestions("static").map(q=>[q.uid,q]));
   const qs=Q.uids.map(uid=>questions.get(uid)),exams=new Set(qs.map(q=>q?questionSourceExam(q):"")),date=Q.completedAt||Date.now();

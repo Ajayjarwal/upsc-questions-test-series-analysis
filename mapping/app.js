@@ -186,11 +186,28 @@ function renderSessionMarker(){
  if(!activeSession()){$('quiz-marker').innerHTML='';return;}const s=state.session,r=river(s.ids[s.index]),[x,y]=(state.scope==='world'?worldXY:xy)(r.label),symbol=s.revealed?(s.mode==='practice'?(s.choice===r.id?'✓':'×'):'✓'):'?';
  $('quiz-marker').innerHTML='<g class="place-marker quiz-pin" data-x="'+x+'" data-y="'+y+'" transform="translate('+x+' '+y+') scale('+markerScale()+')"><path d="M0 0V-20"/><circle class="quiz-pin-base" r="3"/><circle class="quiz-pin-head" cy="-22" r="13"/><text class="quiz-pin-symbol" text-anchor="middle" y="-17">'+symbol+'</text>'+(s.revealed?'<text class="quiz-location-label" text-anchor="middle" y="-43">'+esc(r.name)+'</text>':'')+'</g>';
 }
-function recordResult(ok,skipped=false){const s=state.session,id=s.ids[s.index];if(s.results.some(r=>r.id===id))return;s.results.push({id,ok,skipped});const old=state.history[id]||{};state.history[id]={seen:(Number(old.seen)||0)+1,correct:(Number(old.correct)||0)+(ok?1:0),review:(Number(old.review)||0)+(ok?0:1),last:Date.now()};saveLocal();}
+function recordResult(ok,skipped=false){
+ const s=state.session,id=s.ids[s.index];
+ if(s.results.some(result=>result.id===id))return;
+ const hasAnswer=s.results.some(result=>!result.skipped);
+ const result={id,ok,skipped};
+ s.results.push(result);
+ if(!hasAnswer&&skipped)return;
+ for(const item of hasAnswer?[result]:s.results){
+  const old=state.history[item.id]||{};
+  state.history[item.id]={seen:(Number(old.seen)||0)+1,correct:(Number(old.correct)||0)+Number(item.ok),review:(Number(old.review)||0)+Number(!item.ok),last:Date.now()};
+ }
+ saveLocal();
+}
 function answer(id){const s=state.session;if(!s||s.done||s.revealed||s.mode!=='practice'||(id!==null&&!s.options.includes(id)))return;stopTimer();s.choice=id;s.revealed=true;const target=s.ids[s.index];recordResult(id===target,id===null);renderSidebar();renderMap();announce(id===target?'Correct. '+river(target).name:river(target).name+' is the correct answer.');}
 function reveal(){const s=state.session;if(!s||s.done||s.revealed||s.mode!=='recall')return;stopTimer();s.revealed=true;renderSidebar();renderMap();announce('The place is '+river(s.ids[s.index]).name);}
 function nextQuestion(){const s=state.session;if(!s||s.done||!s.revealed||!s.results.some(r=>r.id===s.ids[s.index]))return;stopTimer();if(s.index===s.ids.length-1){s.done=true;renderSidebar();renderMap();announce('Session complete.');return;}s.index++;prepareQuestion();}
 function renderSummary(){const s=state.session,correct=s.results.filter(r=>r.ok).length,skipped=s.results.filter(r=>r.skipped).length,review=s.results.filter(r=>!r.ok).length;
+ if(s.results.every(result=>result.skipped)){
+  $("sidebar-content").innerHTML='<div class="session-summary"><p class="eyebrow">SESSION DISCARDED</p><p>No answers were recorded.</p><button class="primary" data-action="new">Start another session →</button><button class="secondary" data-action="explore">Back to exploring</button></div>';
+  return;
+ }
+
  $("sidebar-content").innerHTML=`<div class="session-summary"><p class="eyebrow">${s.results.length===s.ids.length?'SESSION COMPLETE':'SESSION ENDED'}</p><div class="summary-score">${correct}<small> / ${s.results.length}</small></div><p>${s.mode==='recall'?'Self-rated places recalled':'Places identified correctly'}</p><div class="summary-breakdown"><div><strong class="correct">${correct}</strong><span>${s.mode==='recall'?'Recalled':'Correct'}</span></div><div><strong class="wrong">${review}</strong><span>To revisit${skipped?' · '+skipped+' skipped':''}</span></div><div><strong>${s.ids.length-s.results.length}</strong><span>Not visited</span></div></div>${review?'<button class="primary" data-action="retry">Revisit these places →</button>':'<button class="primary" data-action="new">Start another session →</button>'}<button class="secondary" data-action="explore">Back to exploring</button></div>`;
 }
 function selectRiver(id){if(state.scope!=="india"||state.mode!=='explore'||!river(id))return;state.selectedCity=null;state.cityStateContext=null;state.stateSelected=null;state.selected=id;state.catalog=false;state.detail=true;state.indiaSidebar=true;updateWorldLayout();renderSidebar();renderMap();$("sidebar-content").scrollTop=0;announce(river(id).name+' selected.');}
@@ -217,7 +234,7 @@ document.addEventListener('click',event=>{
  if(action==='start')startSession();
  if(action==='toggle-session-timer')toggleSessionTimer();
  if(action==='reveal')reveal();
- if(action==='known'||action==='again'){if(state.session?.revealed&&state.session.mode==='recall'){recordResult(action==='known'&&!state.session.timedOut);nextQuestion();}}
+ if(action==='known'||action==='again'){if(state.session?.revealed&&state.session.mode==='recall'){recordResult(action==='known'&&!state.session.timedOut,!!state.session.timedOut);nextQuestion();}}
  if(action==='skip')answer(null);
  if(action==='next')nextQuestion();
  if(action==='end'){stopTimer();state.session.done=true;renderSidebar();renderMap();}

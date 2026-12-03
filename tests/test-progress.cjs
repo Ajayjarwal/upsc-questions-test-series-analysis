@@ -147,6 +147,6 @@ test('ambiguous titles never merge two different papers or discard an attempt',a
 });
 test('paper identity requires exact full coverage and survives backups without rewriting history',async()=>{
   const f=fixture();await f.account();
-  assert.equal(f.run(`(()=>{const uids=S.qs.map(q=>q.uid);if(completedStaticPaperId(uids)!=='test-paper'||completedStaticPaperId(uids.slice(1))||completedStaticPaperId([...uids.slice(1),uids[1]]))return false;startQuiz(uids,{mode:'exam'});S.quiz.res=Object.fromEntries(uids.map(u=>[u,{ok:true,skipped:false}]));finishQuiz();return readTestHistory()[0].paperId==='test-paper'&&parseBackup(buildBackup()).testHistory[0].paperId==='test-paper';})()`),true);
+  assert.equal(f.run(`(()=>{const uids=S.qs.map(q=>q.uid);if(completedStaticPaperId(uids)!=='test-paper'||completedStaticPaperId(uids.slice(1))||completedStaticPaperId([...uids.slice(1),uids[1]]))return false;startQuiz(uids,{mode:'exam'});S.quiz.ans=Object.fromEntries(uids.map(u=>[u,'A']));finishQuiz();return readTestHistory()[0].paperId==='test-paper'&&parseBackup(buildBackup()).testHistory[0].paperId==='test-paper';})()`),true);
   await f.flush();assert.equal(f.rows.get('alice')[0].paperId,'test-paper');
 });
