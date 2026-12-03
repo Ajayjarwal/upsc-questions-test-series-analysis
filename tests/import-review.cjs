@@ -418,6 +418,7 @@ test('zero-answer Practice and Exam sessions leave existing progress and the not
 test('confidence review keeps correct and incorrect tagged results and supports filtered navigation',()=>{
   const run=app();
   assert.equal(run(`(()=>{
+    S.packs[0].questions[0].exp=['- This answer uses *emphasis*.','    - Supporting detail'].join(String.fromCharCode(10));
     S.packs[0].questions.push({...question,no:2},{...question,no:3});rebuild();
     startQuiz(S.qs.map(q=>q.uid),{mode:'exam'});
     const Q=S.quiz;
@@ -426,7 +427,7 @@ test('confidence review keeps correct and incorrect tagged results and supports 
     finishQuiz();
     Q.reviewConfidence='s';Q.rv=0;
     const before=viewReview();
-    if(!before.includes('data-act="rcf"')||!before.includes('>Correct<')||before.includes('data-act="rgoto" data-v="1"'))return false;
+    if(!before.includes('data-act="rcf"')||!before.includes('>Correct<')||!before.includes('<em>emphasis</em>')||!before.includes('Supporting detail')||before.includes('data-act="rgoto" data-v="1"'))return false;
     if(!stepReview(Q,1)||Q.rv!==2||!viewReview().includes('>Wrong<'))return false;
     S.tr={pid:'old',f:'bad',confidence:'s'};
     return trList().list.map(q=>q.no).join(',')==='3'&&viewTest().includes('data-act="trcf"');

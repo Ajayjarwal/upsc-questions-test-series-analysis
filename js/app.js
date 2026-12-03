@@ -980,7 +980,7 @@ function fmtSol(text,includeImages=true){
     cur=null;stack=[];blocks.push({type:"p",text:l});
   }
   const li=(it,d)=>{
-    const t=it.text.split("\n").map(inline).join("<br>");
+    const t=it.text.split("\n").map(line=>inline(line)).join("<br>");
     const head=it.kids.length&&/^\*\*[^*]+\*\*:?$/.test(it.text.trim());
     return `<li class="${head?"hd":""}">${t}${it.kids.length?`<ul class="l${Math.min(d+1,3)}">${it.kids.map(k=>li(k,d+1)).join("")}</ul>`:""}</li>`;
   };
